@@ -10,6 +10,7 @@ public class ItemModel
     public decimal SellPrice { get; set; }
     public int Quantity { get; set; }
     public int LowStockLevel { get; set; } = 5;
+    public bool IsPerishable { get; set; } = false;
     public bool IsDeleted { get; set; } = false;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

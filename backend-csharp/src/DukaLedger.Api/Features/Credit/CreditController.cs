@@ -13,10 +13,11 @@ public class CreditController : ControllerBase
     public CreditController(AppDbContext db) => _db = db;
 
     [HttpGet("customers")]
-    public async Task<IActionResult> GetCustomers([FromQuery] Guid shopId)
+    public async Task<IActionResult> GetCustomers([FromQuery] Guid? shopId)
     {
+        var targetShopId = shopId ?? DbInitializer.ShopMamaBrian;
         var list = await _db.Customers
-            .Where(c => c.ShopId == shopId && !c.IsDeleted)
+            .Where(c => c.ShopId == targetShopId && !c.IsDeleted)
             .OrderByDescending(c => c.CurrentBalance)
             .ToListAsync();
         return Ok(list);

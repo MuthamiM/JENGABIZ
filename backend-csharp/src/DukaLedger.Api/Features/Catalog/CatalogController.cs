@@ -13,10 +13,30 @@ public class CatalogController : ControllerBase
     public CatalogController(AppDbContext db) => _db = db;
 
     [HttpGet("items")]
-    public async Task<IActionResult> GetItems([FromQuery] Guid shopId)
+    public async Task<IActionResult> GetItems([FromQuery] Guid? shopId)
     {
-        var items = await _db.Items.Where(i => i.ShopId == shopId && !i.IsDeleted).ToListAsync();
+        var targetShopId = shopId ?? DbInitializer.ShopMamaBrian;
+        var items = await _db.Items
+            .Where(i => i.ShopId == targetShopId && !i.IsDeleted)
+            .ToListAsync();
         return Ok(items);
+    }
+
+    [HttpGet("starter-packs")]
+    public async Task<IActionResult> GetStarterPacks([FromQuery] string? profile)
+    {
+        var targetProfile = profile ?? "mama_mboga";
+        var shopId = targetProfile == "duka" ? DbInitializer.ShopKamauDuka : DbInitializer.ShopMamaBrian;
+
+        var items = await _db.Items
+            .Where(i => i.ShopId == shopId && !i.IsDeleted)
+            .ToListAsync();
+
+        return Ok(new
+        {
+            Profile = targetProfile,
+            Items = items
+        });
     }
 
     [HttpPost("items")]
