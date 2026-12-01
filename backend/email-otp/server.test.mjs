@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createEmailOtpHandler } from './server.mjs';
+import { buildOtpEmail, createEmailOtpHandler } from './server.mjs';
 
 async function withService(options, action) {
   const server = createServer(createEmailOtpHandler(options));
@@ -55,6 +55,28 @@ test('sends a hidden six digit email code and verifies it once', async () => {
     assert.equal(requested.body.success, true);
     assert.equal(JSON.stringify(requested.body).includes('246810'), false);
     assert.equal(sentMessage.to, 'musa@example.com');
+    assert.equal(sentMessage.purpose, 'account_verification');
+
+    const verifyMail = buildOtpEmail({ otp: '246810', purpose: 'account_verification' });
+    assert.equal(verifyMail.subject, 'Your JengaBiz verification code');
+    assert.match(verifyMail.html, /https:\/\/jengabiz\.mftechnologies\.org\/assets\/jengabiz_mark\.png/);
+    assert.match(verifyMail.html, /alt="JengaBiz"/);
+    assert.match(verifyMail.html, /Verify your email/);
+
+    const resetMail = buildOtpEmail({ otp: '654321', purpose: 'password_reset' });
+    assert.equal(resetMail.subject, 'Reset your JengaBiz password');
+    assert.match(resetMail.html, /https:\/\/jengabiz\.mftechnologies\.org\/assets\/jengabiz_mark\.png/);
+    assert.match(resetMail.html, /alt="JengaBiz"/);
+    assert.match(resetMail.html, /Reset your password/);
+    assert.match(resetMail.html, /654321/);
+
+    const resetRequested = await post(baseUrl, '/email-auth/request-otp', {
+      email: 'reset-user@example.com',
+      purpose: 'password_reset',
+    });
+    assert.equal(resetRequested.status, 200);
+    assert.equal(sentMessage.to, 'reset-user@example.com');
+    assert.equal(sentMessage.purpose, 'password_reset');
 
     const verified = await post(baseUrl, '/email-auth/verify-otp', {
       email: 'musa@example.com',

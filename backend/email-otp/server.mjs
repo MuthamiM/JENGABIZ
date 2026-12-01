@@ -27,6 +27,7 @@ const SUPPORT_REQUEST_WINDOW_MS = 15 * 60 * 1000;
 const MAX_SUPPORT_REQUESTS_PER_IP = 10;
 const SUPPORT_TICKET_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_SUPPORT_TICKETS_PER_ACCOUNT = 3;
+const JENGABIZ_EMAIL_LOGO_URL = 'https://jengabiz.mftechnologies.org/assets/jengabiz_mark.png';
 const ADMIN_READ_PATHS = new Set([
   '/email-auth/admin/overview',
   '/email-auth/admin/users',
@@ -992,7 +993,7 @@ export function createEmailOtpHandler({
 
         const otp = makeOtp();
         try {
-          await sendEmail({ apiKey, fromEmail, to: email, otp });
+          await sendEmail({ apiKey, fromEmail, to: email, otp, purpose });
         } catch {
           return json(response, 503, { success: false, message: 'Could not send your email code. Please try again shortly.' });
         }
@@ -1350,14 +1351,79 @@ async function sendFirebasePush(deviceToken, notification) {
   return true;
 }
 
-async function sendResendEmail({ apiKey, fromEmail, to, otp }) {
+export function buildOtpEmail({
+  otp,
+  purpose = 'account_verification',
+  logoUrl = JENGABIZ_EMAIL_LOGO_URL,
+}) {
+  const isPasswordReset = purpose === 'password_reset';
   const safeCode = escapeHtml(otp);
+  const safeLogoUrl = escapeHtml(logoUrl);
+  const subject = isPasswordReset
+    ? 'Reset your JengaBiz password'
+    : 'Your JengaBiz verification code';
+  const heading = isPasswordReset
+    ? 'Reset your password'
+    : 'Verify your email';
+  const intro = isPasswordReset
+    ? 'Use this one-time verification code to reset your JengaBiz password:'
+    : 'Use this code to continue setting up your JengaBiz account:';
+  const text = isPasswordReset
+    ? `Your JengaBiz password reset code is ${otp}. It expires in 10 minutes. If you did not request a password reset, you can ignore this email.`
+    : `Your JengaBiz verification code is ${otp}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`;
+  const html = `
+<div style="margin:0;padding:24px 12px;background-color:#f6f7fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#17162a;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:520px;margin:0 auto;background-color:#ffffff;border:1px solid #e4e6f0;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:24px 28px 16px;border-bottom:1px solid #f1f3f9;">
+        <table role="presentation" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="vertical-align:middle;padding-right:10px;">
+              <img src="${safeLogoUrl}" alt="JengaBiz" width="36" height="36" style="display:block;width:36px;height:36px;border:0;border-radius:8px;" />
+            </td>
+            <td style="vertical-align:middle;font-size:18px;font-weight:800;color:#17162a;letter-spacing:-0.2px;">
+              JengaBiz
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px 28px 28px;">
+        <h1 style="margin:0 0 10px;font-size:22px;line-height:1.3;font-weight:800;color:#17162a;">${escapeHtml(heading)}</h1>
+        <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#4d4b60;">${escapeHtml(intro)}</p>
+        <div style="margin:0 0 20px;padding:16px 20px;background-color:#f5f7ff;border:1px solid #d6e2ff;border-radius:12px;text-align:center;">
+          <span style="font-size:32px;font-weight:800;letter-spacing:8px;color:#1e6bff;font-family:'Courier New',Courier,monospace;">${safeCode}</span>
+        </div>
+        <p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#777487;">This code expires in <strong>10 minutes</strong>.</p>
+        <p style="margin:0;font-size:12px;line-height:1.5;color:#777487;">If you did not request this code, you can safely ignore this email.</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 28px;background-color:#fafbfe;border-top:1px solid #f1f3f9;font-size:11px;color:#777487;">
+        JengaBiz · MF Technologies
+      </td>
+    </tr>
+  </table>
+</div>`.trim();
+
+  return { subject, text, html };
+}
+
+async function sendResendEmail({
+  apiKey,
+  fromEmail,
+  to,
+  otp,
+  purpose = 'account_verification',
+}) {
+  const { subject, text, html } = buildOtpEmail({ otp, purpose });
   const body = JSON.stringify({
     from: fromEmail,
     to: [to],
-    subject: 'Your JengaBiz verification code',
-    text: `Your JengaBiz verification code is ${otp}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#17162a"><h1 style="font-size:24px">Verify your email</h1><p>Use this code to continue setting up your JengaBiz account:</p><p style="font-size:32px;font-weight:700;letter-spacing:8px">${safeCode}</p><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`,
+    subject,
+    text,
+    html,
   });
   const addresses = await resolve4('api.resend.com');
   let lastError;
