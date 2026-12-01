@@ -727,6 +727,7 @@ export function createEmailOtpHandler({
           (stockImageMatch && request.method === 'PUT') ||
           (profileImageMatch && ['PUT', 'DELETE'].includes(request.method)) ||
           (path === '/email-auth/referrals/location' && request.method === 'PUT') ||
+          (path === '/email-auth/notifications/device' && ['POST', 'DELETE'].includes(request.method)) ||
           (securityCaptureMatch && request.method === 'POST');
         if (requiresSyncSignature && !verifySyncSignature(request, path, rawBody, session)) {
           return json(response, 403, {

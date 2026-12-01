@@ -36,7 +36,16 @@ logs/
 /flutter_app/android/key.properties
 
 # Secrets — NEVER commit API keys or credentials
+docs/SECURITY.md
 flutter_app/lib/config/secrets.dart
+flutter_app/android/app/google-services.json
+flutter_app/firebase.json
+flutter_app/lib/firebase_options.dart
+backend-csharp/**/appsettings.json
+backend-csharp/**/appsettings.*.json
+*.db
+*.sqlite
+*.sqlite3
 deployment/secrets/
 *.keystore
 *.jks
