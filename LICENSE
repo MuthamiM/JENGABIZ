@@ -1,0 +1,44 @@
+PROPRIETARY SOFTWARE LICENSE — JENGABIZ (PRODUCT OF MF TECHNOLOGIES)
+
+Copyright (c) 2026 MF Technologies. All Rights Reserved.
+
+This software, source code, mobile applications, backend services, APIs,
+database schemas, user interface assets, and accompanying documentation
+(collectively, the "Software") are the proprietary and confidential product of
+MF Technologies ("Licensor").
+
+1. Ownership
+MF Technologies retains all right, title, and interest in and to the Software,
+including all intellectual property rights worldwide. Viewing this repository
+does not grant any license, express or implied, to use, copy, modify, or
+distribute the Software.
+
+2. Restrictions
+Except as expressly authorized in writing by MF Technologies or permitted under
+mandatory applicable law, you may NOT:
+- Copy, reproduce, publish, redistribute, sublicense, sell, lease, or make the
+  Software or any derivative works available to third parties;
+- Modify, adapt, translate, decompile, disassemble, or reverse engineer any
+  compiled binary or obfuscated component of the Software;
+- Host, operate, or deploy the Software or its backend services as a hosted
+  service or commercial offering;
+- Remove, alter, or obscure any copyright, trademark, or proprietary notices
+  identifying JengaBiz or MF Technologies.
+
+3. Authorized Use & End Users
+Authorized merchants and end users are licensed to install and run official
+releases of the JengaBiz application solely in accordance with the JengaBiz
+Terms of Use (https://jengabiz.mftechnologies.org/terms.html).
+
+4. Disclaimer & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR
+A PARTICULAR PURPOSE, OR NON-INFRINGEMENT. TO THE MAXIMUM EXTENT PERMITTED BY
+APPLICABLE LAW, MF TECHNOLOGIES SHALL NOT BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES ARISING FROM USE OR INABILITY TO
+USE THE SOFTWARE.
+
+5. Licensing & Inquiries
+For commercial licensing, enterprise deployment, or permissions inquiries,
+contact MF Technologies at info@mftechnologies.org or call
++254 748 329 410 / +254 712 742 991.
