@@ -16,6 +16,7 @@ import 'firebase_push_service.dart';
 import 'notification_center_service.dart';
 import 'password_hasher.dart';
 import 'profile_image_cache_service.dart';
+import 'secure_local_vault.dart';
 import 'stock_image_cache_service.dart';
 
 class JengaUser {
@@ -166,22 +167,24 @@ class JengaDB {
       unawaited(JengaCacheService.instance.init());
       final prefs = await SharedPreferences.getInstance();
 
-      // 1. Load saved local accounts and resolve active owner before loading stock.
-      final usersJson = prefs.getString('jengabiz_users');
-      if (usersJson != null) {
+      // 1. Load saved local accounts (decrypting sealed envelope or migrating legacy plaintext).
+      final usersRaw = prefs.getString('jengabiz_users');
+      if (usersRaw != null && usersRaw.isNotEmpty) {
+        final wasPlaintext = !SecureLocalVault.isSealedString(usersRaw);
+        final usersJson = await SecureLocalVault.instance.unsealString(
+          usersRaw,
+          allowLegacyPlaintext: true,
+        );
         final List list = jsonDecode(usersJson);
         final rawUsers = list.map((e) => JengaUser.fromJson(e)).toList();
-        final migrated = rawUsers.any(
+        final migratedPasswords = rawUsers.any(
           (u) => u.passwordSalt != null || u.passwordHash != null,
         );
         users = await Future.wait(
           rawUsers.map(_hydrateLocalPasswordCredential),
         );
-        if (migrated) {
-          await prefs.setString(
-            'jengabiz_users',
-            jsonEncode(users.map(_publicUserJson).toList()),
-          );
+        if (migratedPasswords || wasPlaintext) {
+          await _persistUsersList(prefs);
         }
       }
 
@@ -234,18 +237,38 @@ class JengaDB {
         items = loadedItems;
         inventoryOwnerId = targetOwnerId;
       } else {
+        String? guestVaultJson;
+        try {
+          guestVaultJson = await SecureLocalVault.instance
+              .readVaultString('inventory_guest.vault');
+        } catch (_) {
+          guestVaultJson = null;
+        }
         final dir = await getApplicationDocumentsDirectory();
         final legacyFile = File('${dir.path}/jengabiz_inventory.json');
-        if (await legacyFile.exists()) {
+        if (guestVaultJson != null) {
+          final List list = jsonDecode(guestVaultJson);
+          items = list.map((e) => StockItem.fromJson(e)).toList();
+          inventoryOwnerId = prefs.getString('jengabiz_inventory_owner_id');
+        } else if (await legacyFile.exists()) {
           final List list = jsonDecode(await legacyFile.readAsString());
           items = list.map((e) => StockItem.fromJson(e)).toList();
           inventoryOwnerId = prefs.getString('jengabiz_inventory_owner_id');
+          await SecureLocalVault.instance.writeVaultString(
+            'inventory_guest.vault',
+            jsonEncode(items.map((e) => e.toJson()).toList()),
+          );
+          try {
+            await legacyFile.delete();
+          } catch (_) {}
         } else if (currentUser == null) {
           final assetJson = await rootBundle.loadString('assets/items_db.json');
           final List list = jsonDecode(assetJson);
           items = list.map((e) => StockItem.fromJson(e)).toList();
-          await legacyFile.writeAsString(
-              jsonEncode(items.map((e) => e.toJson()).toList()));
+          await SecureLocalVault.instance.writeVaultString(
+            'inventory_guest.vault',
+            jsonEncode(items.map((e) => e.toJson()).toList()),
+          );
         } else {
           items = <StockItem>[];
           inventoryOwnerId = currentUser!.id;
@@ -433,12 +456,15 @@ class JengaDB {
       await _saveInventorySnapshot(ownerId, items);
     } else {
       await JengaCacheService.instance.set('items:all', jsonList);
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/jengabiz_inventory.json');
-      final temporary = File('${file.path}.tmp');
-      await temporary.writeAsString(jsonEncode(jsonList), flush: true);
-      if (await file.exists()) await file.delete();
-      await temporary.rename(file.path);
+      await SecureLocalVault.instance.writeVaultString(
+        'inventory_guest.vault',
+        jsonEncode(jsonList),
+      );
+      try {
+        final dir = await getApplicationDocumentsDirectory();
+        final legacyFile = File('${dir.path}/jengabiz_inventory.json');
+        if (await legacyFile.exists()) await legacyFile.delete();
+      } catch (_) {}
     }
     unawaited(_refreshStockWidget());
   }
@@ -449,27 +475,49 @@ class JengaDB {
     return File('${dir.path}/jengabiz_inventory_$safeId.json');
   }
 
+  String _inventoryVaultName(String ownerId) {
+    final safeId = ownerId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return 'inventory_$safeId.vault';
+  }
+
   Future<void> _saveInventorySnapshot(
     String ownerId,
     List<StockItem> stock,
   ) async {
-    final file = await _inventorySnapshotFile(ownerId);
-    final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(
+    await SecureLocalVault.instance.writeVaultString(
+      _inventoryVaultName(ownerId),
       jsonEncode(stock.map((item) => item.toJson()).toList()),
-      flush: true,
     );
-    await temporary.rename(file.path);
+    try {
+      final legacyFile = await _inventorySnapshotFile(ownerId);
+      if (await legacyFile.exists()) await legacyFile.delete();
+    } catch (_) {}
   }
 
   Future<List<StockItem>?> _readInventorySnapshot(String ownerId) async {
-    final file = await _inventorySnapshotFile(ownerId);
-    if (!await file.exists()) return null;
-    final decoded = jsonDecode(await file.readAsString());
+    try {
+      final vaultJson = await SecureLocalVault.instance.readVaultString(
+        _inventoryVaultName(ownerId),
+      );
+      if (vaultJson != null) {
+        final decoded = jsonDecode(vaultJson);
+        if (decoded is! List) return null;
+        return decoded
+            .map((item) => StockItem.fromJson(Map<String, dynamic>.from(item)))
+            .toList();
+      }
+    } catch (_) {
+      // Fall back to server sync or legacy migration if the local vault key rotated.
+    }
+    final legacyFile = await _inventorySnapshotFile(ownerId);
+    if (!await legacyFile.exists()) return null;
+    final decoded = jsonDecode(await legacyFile.readAsString());
     if (decoded is! List) return null;
-    return decoded
+    final loaded = decoded
         .map((item) => StockItem.fromJson(Map<String, dynamic>.from(item)))
         .toList();
+    await _saveInventorySnapshot(ownerId, loaded);
+    return loaded;
   }
 
   Future<List<Map<String, dynamic>>> stockForAccount(String userId) async {
@@ -794,8 +842,7 @@ class JengaDB {
     await _saveLocalPasswordCredential(newUser);
     await _activateLocalUser(newUser);
 
-    await prefs.setString(
-        'jengabiz_users', jsonEncode(users.map(_publicUserJson).toList()));
+    await _persistUsersList(prefs);
     await prefs.setString('current_user_id', newUser.id);
     await JengaCacheService.instance
         .set('user:${newUser.id}', _publicUserJson(newUser));
@@ -858,10 +905,7 @@ class JengaDB {
     }
     inventoryOwnerId = user.id;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'jengabiz_users',
-      jsonEncode(users.map(_publicUserJson).toList()),
-    );
+    await _persistUsersList(prefs);
     await prefs.setString('current_user_id', user.id);
     await _persistItemsLocally();
     prefetchStockImages();
@@ -932,10 +976,15 @@ class JengaDB {
     await _saveLocalPasswordCredential(users[index]);
     await _activateLocalUser(users[index]);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-        'jengabiz_users', jsonEncode(users.map(_publicUserJson).toList()));
+    await _persistUsersList(prefs);
     await prefs.setString('current_user_id', currentUser!.id);
     return true;
+  }
+
+  Future<void> _persistUsersList(SharedPreferences prefs) async {
+    final encoded = jsonEncode(users.map(_publicUserJson).toList());
+    final sealed = await SecureLocalVault.instance.sealString(encoded);
+    await prefs.setString('jengabiz_users', sealed);
   }
 
   String _localAuthKey(String email) =>

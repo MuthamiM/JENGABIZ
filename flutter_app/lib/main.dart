@@ -27,6 +27,7 @@ import 'services/mpesa_sms_service.dart';
 import 'services/notification_center_service.dart';
 import 'services/profile_image_cache_service.dart';
 import 'services/security_camera_service.dart';
+import 'services/security_guard_service.dart';
 import 'services/stock_notification_service.dart';
 import 'widgets/cached_stock_image.dart';
 
@@ -120,6 +121,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     NotificationCenterService.instance.addListener(_onNotificationsChanged);
     screen = AppScreen.splash;
+    unawaited(SecurityGuardService.instance.ensureChecked());
     unawaited(_initializeApp());
     _initAppLocation();
     _startPendingStockRetries();
@@ -1254,6 +1256,44 @@ class HomeScreen extends StatelessWidget {
 
     return NavShell(active: AppScreen.home, go: go, children: [
       AppHeader(go: go, unread: unread, avatarApiService: avatarApiService),
+      ValueListenableBuilder<RuntimeSecurityStatus>(
+        valueListenable: SecurityGuardService.instance.status,
+        builder: (context, secStatus, _) {
+          if (!secStatus.hasCompromiseWarning) {
+            return const SizedBox.shrink();
+          }
+          return Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.shield_outlined,
+                  color: Color(0xFFB45309),
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    secStatus.summaryMessage,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: Color(0xFF92400E),
+                      fontWeight: FontWeight.w600,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
       if (availableUpdate != null) ...[
         GestureDetector(
           onTap: () => go(AppScreen.update),

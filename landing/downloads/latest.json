@@ -1,11 +1,11 @@
 {
-  "version_name": "1.1.30",
-  "version_code": 41,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.30/JengaBiz-1.1.30.apk",
-  "sha256": "a6e470ece8c709da65d81d7bfe4b9f78edd69f06f3cff86cc73f089e9553f7f0",
+  "version_name": "1.1.31",
+  "version_code": 42,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.31/JengaBiz-1.1.31.apk",
+  "sha256": "e69afced71115e0ef5142a9b0980c790d72356716c540ce8a0b535efc47624e0",
   "release_notes": [
-    "Minimized the Home M-PESA chip to match the compact Calculator button while keeping SMS permission status visible.",
-    "Removed the M-PESA SMS sync preference toggle from Profile for a cleaner settings list.",
-    "Added designed sample product artwork, password visibility toggles, and the redesigned App Updates screen."
+    "Encrypted local mobile vaults and SQLite PII, stock items, sync keys, and image blobs at rest.",
+    "Added per-session HMAC-SHA256 request signing and strict replay/timestamp verification for sync APIs.",
+    "Enforced 0700/0600 sandbox permissions, Android TLS certificate pinning, and non-blocking RASP integrity alerts."
   ]
 }

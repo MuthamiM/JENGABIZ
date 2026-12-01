@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'secure_local_vault.dart';
+
 /// Categories of notifications shown in JengaBiz.
 enum NotificationType {
   stock,
@@ -457,17 +459,38 @@ class NotificationCenterService extends ChangeNotifier {
 
   Future<void> _loadCurrentScopeLocked(SharedPreferences prefs) async {
     final raw = prefs.getStringList(_storageKeyForScope(_scope)) ?? const [];
-    final loaded = _decodeList(raw);
+    final hadPlaintext =
+        raw.isNotEmpty && !SecureLocalVault.isSealedString(raw.first);
+    final loaded = await _decodeList(raw);
     _notifications
       ..clear()
       ..addAll(loaded);
     final drained = await _drainPendingPushes(prefs);
-    if (drained) {
+    if (drained || hadPlaintext) {
       await _persistCurrentScope(prefs);
     }
   }
 
-  List<JengaNotification> _decodeList(List<String> raw) {
+  Future<List<JengaNotification>> _decodeList(List<String> raw) async {
+    if (raw.length == 1 && SecureLocalVault.isSealedString(raw.first)) {
+      try {
+        final unsealed = await SecureLocalVault.instance.unsealString(
+          raw.first,
+          allowLegacyPlaintext: false,
+        );
+        final decoded = jsonDecode(unsealed);
+        if (decoded is List) {
+          final list = decoded
+              .whereType<Map>()
+              .map((m) => JengaNotification.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+          list.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+          return list;
+        }
+      } catch (_) {
+        return <JengaNotification>[];
+      }
+    }
     final list = <JengaNotification>[];
     for (final item in raw) {
       try {
@@ -484,7 +507,7 @@ class NotificationCenterService extends ChangeNotifier {
   Future<bool> _drainPendingPushes(SharedPreferences prefs) async {
     final pendingRaw = prefs.getStringList(_pendingPushKey);
     if (pendingRaw == null || pendingRaw.isEmpty) return false;
-    final pending = _decodeList(pendingRaw);
+    final pending = await _decodeList(pendingRaw);
     for (final notif in pending.reversed) {
       _upsertInMemory(notif, preserveReadIfExists: true);
     }
@@ -511,10 +534,9 @@ class NotificationCenterService extends ChangeNotifier {
   }
 
   Future<void> _persistCurrentScope(SharedPreferences prefs) async {
-    await prefs.setStringList(
-      _storageKeyForScope(_scope),
-      _notifications.map((n) => jsonEncode(n.toJson())).toList(),
-    );
+    final encoded = jsonEncode(_notifications.map((n) => n.toJson()).toList());
+    final sealed = await SecureLocalVault.instance.sealString(encoded);
+    await prefs.setStringList(_storageKeyForScope(_scope), [sealed]);
   }
 
   /// Persists a push notification from a background FCM isolate without

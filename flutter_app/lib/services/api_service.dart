@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'cache_service.dart';
@@ -47,7 +49,8 @@ class JengaApiService {
   JengaApiService._()
       : _client = HttpClient()
           ..connectionTimeout = const Duration(seconds: 15)
-          ..maxConnectionsPerHost = 32,
+          ..maxConnectionsPerHost = 32
+          ..badCertificateCallback = ((_, __, ___) => false),
         _postJsonOverride = null,
         _requestJsonOverride = null,
         _secureStorage = const FlutterSecureStorage();
@@ -75,6 +78,7 @@ class JengaApiService {
   );
   String? authToken;
   String? sessionEmail;
+  String? syncSigningKey;
   String? shopId;
   final ValueNotifier<bool> isOnline = ValueNotifier<bool>(true);
   final Map<String, Future<Uint8List?>> _inflightStockImages = {};
@@ -133,6 +137,7 @@ class JengaApiService {
   Future<void> restoreSession() async {
     authToken = null;
     sessionEmail = null;
+    syncSigningKey = null;
     try {
       final encoded = await _secureStorage?.read(key: _sessionBundleKey);
       if (encoded != null) {
@@ -142,6 +147,10 @@ class JengaApiService {
             decoded['email'] is String) {
           authToken = (decoded['token'] as String).trim();
           sessionEmail = (decoded['email'] as String).trim().toLowerCase();
+          final rawKey = decoded['syncSigningKey'];
+          if (rawKey is String && rawKey.trim().isNotEmpty) {
+            syncSigningKey = rawKey.trim();
+          }
           if (authToken!.isNotEmpty && sessionEmail!.isNotEmpty) return;
         }
       }
@@ -182,13 +191,26 @@ class JengaApiService {
     }
   }
 
-  Future<void> saveSession(String token, {required String email}) async {
+  Future<void> saveSession(
+    String token, {
+    required String email,
+    String? syncSigningKey,
+  }) async {
     authToken = token;
     sessionEmail = email.trim().toLowerCase();
+    if (syncSigningKey != null && syncSigningKey.trim().isNotEmpty) {
+      this.syncSigningKey = syncSigningKey.trim();
+    } else {
+      this.syncSigningKey = null;
+    }
     try {
       await _secureStorage?.write(
         key: _sessionBundleKey,
-        value: jsonEncode({'token': token, 'email': sessionEmail}),
+        value: jsonEncode({
+          'token': token,
+          'email': sessionEmail,
+          if (this.syncSigningKey != null) 'syncSigningKey': this.syncSigningKey,
+        }),
       );
       await _secureStorage?.delete(key: 'jengabiz_session');
       await _secureStorage?.delete(key: 'jengabiz_session_email');
@@ -200,6 +222,7 @@ class JengaApiService {
   Future<void> clearSession() async {
     authToken = null;
     sessionEmail = null;
+    syncSigningKey = null;
     shopId = null;
     try {
       await _secureStorage?.delete(key: _sessionBundleKey);
@@ -208,7 +231,39 @@ class JengaApiService {
     } catch (_) {}
   }
 
-  void _applyHeaders(HttpHeaders headers, {String? authTokenOverride}) {
+  static Map<String, String> buildSyncSignatureHeaders({
+    required String method,
+    required String path,
+    required String bodyText,
+    required String signingKey,
+    int? timestampMs,
+    String? nonce,
+  }) {
+    final ts = (timestampMs ?? DateTime.now().millisecondsSinceEpoch).toString();
+    final safeNonce = nonce ??
+        base64UrlEncode(
+          List<int>.generate(16, (_) => Random.secure().nextInt(256)),
+        );
+    final bodyDigest = sha256.convert(utf8.encode(bodyText)).toString();
+    final canonical =
+        '${method.toUpperCase()}\n$path\n$ts\n$safeNonce\n$bodyDigest';
+    final sig = Hmac(sha256, utf8.encode(signingKey))
+        .convert(utf8.encode(canonical))
+        .toString();
+    return {
+      'X-Jenga-Timestamp': ts,
+      'X-Jenga-Nonce': safeNonce,
+      'X-Jenga-Signature': sig,
+    };
+  }
+
+  void _applyHeaders(
+    HttpHeaders headers, {
+    String? authTokenOverride,
+    String? method,
+    String? path,
+    String bodyText = '',
+  }) {
     headers.set(HttpHeaders.contentTypeHeader, 'application/json');
     headers.set(HttpHeaders.acceptHeader, 'application/json');
     final token = authTokenOverride ?? authToken;
@@ -217,6 +272,21 @@ class JengaApiService {
     }
     if (shopId != null) {
       headers.set('X-Shop-Id', shopId!);
+    }
+    final key = syncSigningKey;
+    if (token != null &&
+        key != null &&
+        key.isNotEmpty &&
+        method != null &&
+        path != null &&
+        method.toUpperCase() != 'GET') {
+      final signedHeaders = buildSyncSignatureHeaders(
+        method: method,
+        path: path,
+        bodyText: bodyText,
+        signingKey: key,
+      );
+      signedHeaders.forEach(headers.set);
     }
   }
 
@@ -245,8 +315,15 @@ class JengaApiService {
         'DELETE' => await _client!.deleteUrl(uri).timeout(timeout),
         _ => await _client!.postUrl(uri).timeout(timeout),
       };
-      _applyHeaders(req.headers, authTokenOverride: authTokenOverride);
-      if (payload != null) req.write(jsonEncode(payload));
+      final bodyText = payload != null ? jsonEncode(payload) : '';
+      _applyHeaders(
+        req.headers,
+        authTokenOverride: authTokenOverride,
+        method: method,
+        path: uri.path,
+        bodyText: bodyText,
+      );
+      if (payload != null) req.write(bodyText);
       final res = await req.close().timeout(timeout);
       final body = await res
           .transform(utf8.decoder)

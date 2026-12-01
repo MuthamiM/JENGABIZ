@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'db_service.dart';
+import 'secure_local_vault.dart';
 
 enum MpesaTransactionType {
   received,
@@ -321,12 +322,20 @@ class MpesaSmsService {
   Future<void> _loadPersistedTransactions() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final jsonStr = prefs.getString(_storageKey);
-      if (jsonStr != null && jsonStr.isNotEmpty) {
+      final raw = prefs.getString(_storageKey);
+      if (raw != null && raw.isNotEmpty) {
+        final wasPlaintext = !SecureLocalVault.isSealedString(raw);
+        final jsonStr = await SecureLocalVault.instance.unsealString(
+          raw,
+          allowLegacyPlaintext: true,
+        );
         final List list = jsonDecode(jsonStr);
         transactions.value = list
             .map((item) => MpesaTransaction.fromJson(Map<String, dynamic>.from(item)))
             .toList();
+        if (wasPlaintext) {
+          await _persistTransactions();
+        }
       }
     } catch (_) {}
   }
@@ -337,7 +346,8 @@ class MpesaSmsService {
       final jsonStr = jsonEncode(
         transactions.value.take(200).map((t) => t.toJson()).toList(),
       );
-      await prefs.setString(_storageKey, jsonStr);
+      final sealed = await SecureLocalVault.instance.sealString(jsonStr);
+      await prefs.setString(_storageKey, sealed);
     } catch (_) {}
   }
 

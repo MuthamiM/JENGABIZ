@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:duka_ledger/main.dart';
 import 'package:duka_ledger/screens/notifications_screen.dart';
@@ -13,10 +14,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void _mockPathProvider() {
+  final dir = Directory.systemTemp.createTempSync('jengabiz_notif_test_');
+  addTearDown(() {
+    try {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(
     const MethodChannel('plugins.flutter.io/path_provider'),
-    (call) async => '/tmp',
+    (call) async => dir.path,
   );
 }
 

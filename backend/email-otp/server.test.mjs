@@ -1,11 +1,32 @@
 import assert from 'node:assert/strict';
-import { randomBytes, scryptSync } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { buildOtpEmail, createEmailOtpHandler } from './server.mjs';
+
+const sessionSyncKeys = new Map();
+
+function rememberSessionKey(body) {
+  if (body?.sessionToken && body?.syncSigningKey) {
+    sessionSyncKeys.set(body.sessionToken, body.syncSigningKey);
+  }
+}
+
+function signSyncRequest({ method, path, bodyText, signingKey, timestampMs = Date.now(), nonce = randomBytes(12).toString('base64url') }) {
+  const ts = String(timestampMs);
+  const bodyDigest = createHash('sha256').update(bodyText, 'utf8').digest('hex');
+  const canonical = `${method.toUpperCase()}\n${path}\n${ts}\n${nonce}\n${bodyDigest}`;
+  const sig = createHmac('sha256', Buffer.from(signingKey, 'utf8')).update(canonical, 'utf8').digest('hex');
+  return {
+    'x-jenga-timestamp': ts,
+    'x-jenga-nonce': nonce,
+    'x-jenga-signature': sig,
+  };
+}
 
 async function withService(options, action) {
   const server = createServer(createEmailOtpHandler(options));
@@ -24,19 +45,31 @@ async function post(baseUrl, path, payload) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  return { status: response.status, body: await response.json() };
+  const body = await response.json();
+  rememberSessionKey(body);
+  return { status: response.status, body };
 }
 
-async function request(baseUrl, path, { method = 'GET', payload, token } = {}) {
+async function request(baseUrl, path, { method = 'GET', payload, token, syncKey, headers = {} } = {}) {
+  const bodyText = payload === undefined ? '' : JSON.stringify(payload);
+  const resolvedSyncKey = syncKey === undefined ? (token ? sessionSyncKeys.get(token) : null) : syncKey;
+  const pathname = new URL(path, 'http://localhost').pathname;
+  const signedHeaders = method.toUpperCase() !== 'GET' && token && resolvedSyncKey
+    ? signSyncRequest({ method, path: pathname, bodyText, signingKey: resolvedSyncKey })
+    : {};
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers: {
       ...(payload === undefined ? {} : { 'content-type': 'application/json' }),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...signedHeaders,
+      ...headers,
     },
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    ...(payload === undefined ? {} : { body: bodyText }),
   });
-  return { status: response.status, body: await response.json() };
+  const body = await response.json();
+  rememberSessionKey(body);
+  return { status: response.status, body };
 }
 
 test('sends a hidden six digit email code and verifies it once', async () => {
@@ -1069,6 +1102,200 @@ test('stock images sync to TeleDrive stocks folder and clean up when items remov
     });
   } finally {
     rmSync(teledriveDir, { recursive: true, force: true });
+  }
+});
+
+test('SQLite at rest encrypts account PII, stock items, and blobs while enforcing HMAC sync signatures', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jengabiz-hardening-'));
+  const dbPath = join(dir, 'vault.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const encKey = randomBytes(32).toString('hex');
+  const hashKey = randomBytes(32).toString('hex');
+  let clock = 1_700_000_000_000;
+  try {
+    await withService({
+      database: db,
+      dbEncryptionKey: encKey,
+      phoneEncryptionKey: encKey,
+      phoneHashKey: hashKey,
+      apiKey: 'test-key',
+      fromEmail: 'verify@example.com',
+      hashSecret: 'test-hash-secret',
+      now: () => clock,
+      makeOtp: () => '246810',
+      sendEmail: async () => {},
+    }, async (baseUrl) => {
+      await post(baseUrl, '/email-auth/request-otp', { email: 'vault@example.com' });
+      const verification = await post(baseUrl, '/email-auth/verify-otp', {
+        email: 'vault@example.com',
+        otp: '246810',
+      });
+      const registered = await post(baseUrl, '/email-auth/register', {
+        email: 'vault@example.com',
+        verificationToken: verification.body.verificationToken,
+        name: 'Secret Owner Name',
+        shopName: 'Secret Hardware Store',
+        phone: '+254712345678',
+        county: 'Nakuru',
+        password: 'correct horse battery',
+        items: [{
+          id: 'item-secret',
+          name: 'Secret Cement Bag',
+          category: 'Building',
+          price: 850,
+          costPrice: 720,
+          stockRemaining: 40,
+          unitsSold: 12,
+          sku: 'CEM-42',
+          imageUrl: '',
+          reorderLevel: 5,
+        }],
+      });
+      assert.equal(registered.status, 201);
+      const token = registered.body.sessionToken;
+      const syncKey = registered.body.syncSigningKey;
+      assert.equal(typeof syncKey, 'string');
+      assert.ok(syncKey.length >= 32);
+
+      const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6]);
+      const imgPayload = { mimeType: 'image/png', imageBase64: png.toString('base64') };
+      const imgPut = await request(baseUrl, '/email-auth/stock/images/item-secret', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        headers: signSyncRequest({
+          method: 'PUT',
+          path: '/email-auth/stock/images/item-secret',
+          bodyText: JSON.stringify(imgPayload),
+          signingKey: syncKey,
+          timestampMs: clock,
+          nonce: 'img-nonce-1',
+        }),
+        payload: imgPayload,
+      });
+      assert.equal(imgPut.status, 200);
+
+      // Verify raw SQLite columns are redacted and encrypted at rest
+      const rawAccount = db.prepare('SELECT name, shop_name, county, phone, name_ciphertext, shop_name_ciphertext, county_ciphertext FROM accounts WHERE email = ?')
+        .get('vault@example.com');
+      assert.equal(rawAccount.name, '[encrypted]');
+      assert.equal(rawAccount.shop_name, '[encrypted]');
+      assert.equal(rawAccount.county, '');
+      assert.equal(rawAccount.phone, '');
+      assert.ok(rawAccount.name_ciphertext.startsWith('v1:'));
+      assert.ok(rawAccount.shop_name_ciphertext.startsWith('v1:'));
+      assert.ok(rawAccount.county_ciphertext.startsWith('v1:'));
+
+      const rawStock = db.prepare('SELECT name, category, price, stock_remaining, sku, payload_ciphertext FROM stock_items WHERE id = ?')
+        .get('item-secret');
+      assert.equal(rawStock.name, '[encrypted]');
+      assert.equal(rawStock.category, 'encrypted');
+      assert.equal(rawStock.price, 0);
+      assert.equal(rawStock.stock_remaining, 0);
+      assert.equal(rawStock.sku, '');
+      assert.ok(rawStock.payload_ciphertext.startsWith('v1:'));
+
+      const rawBlob = db.prepare('SELECT image_data FROM stock_images WHERE item_id = ?')
+        .get('item-secret');
+      assert.equal(Buffer.from(rawBlob.image_data).subarray(0, 6).toString('ascii'), 'JBENC1');
+
+      // Missing signature is rejected with 403
+      const unsigned = await request(baseUrl, '/email-auth/stock/items', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        payload: { items: [] },
+      });
+      assert.equal(unsigned.status, 403);
+      assert.equal(unsigned.body.code, 'INVALID_SYNC_SIGNATURE');
+
+      // Tampered payload with mismatched signature is rejected with 403
+      const signedHeaders = signSyncRequest({
+        method: 'PUT',
+        path: '/email-auth/stock/items',
+        bodyText: JSON.stringify({ items: [] }),
+        signingKey: syncKey,
+        timestampMs: clock,
+        nonce: 'fixed-nonce-1',
+      });
+      const tampered = await request(baseUrl, '/email-auth/stock/items', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        headers: signedHeaders,
+        payload: { items: [{ id: 'item-secret', name: 'Tampered', category: 'Building', price: 1, costPrice: 1, stockRemaining: 1, unitsSold: 0, sku: '', imageUrl: '', reorderLevel: 0 }] },
+      });
+      assert.equal(tampered.status, 403);
+
+      // Stale timestamp (> 5 min) is rejected with 403
+      const stale = await request(baseUrl, '/email-auth/stock/items', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        headers: signSyncRequest({
+          method: 'PUT',
+          path: '/email-auth/stock/items',
+          bodyText: JSON.stringify({ items: [] }),
+          signingKey: syncKey,
+          timestampMs: clock - 10 * 60 * 1000,
+          nonce: 'stale-nonce',
+        }),
+        payload: { items: [] },
+      });
+      assert.equal(stale.status, 403);
+
+      // Valid signed request succeeds, and replaying the exact nonce is rejected with 403
+      const validBody = {
+        items: [{
+          id: 'item-secret',
+          name: 'Secret Cement Bag',
+          category: 'Building',
+          price: 900,
+          costPrice: 720,
+          stockRemaining: 35,
+          unitsSold: 17,
+          sku: 'CEM-42',
+          imageUrl: 'stock-image:item-secret',
+          reorderLevel: 5,
+        }],
+      };
+      const replayHeaders = signSyncRequest({
+        method: 'PUT',
+        path: '/email-auth/stock/items',
+        bodyText: JSON.stringify(validBody),
+        signingKey: syncKey,
+        timestampMs: clock,
+        nonce: 'unique-nonce-42',
+      });
+      const firstSync = await request(baseUrl, '/email-auth/stock/items', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        headers: replayHeaders,
+        payload: validBody,
+      });
+      assert.equal(firstSync.status, 200);
+      assert.equal(firstSync.body.savedCount, 1);
+
+      const replayedSync = await request(baseUrl, '/email-auth/stock/items', {
+        method: 'PUT',
+        token,
+        syncKey: null,
+        headers: replayHeaders,
+        payload: validBody,
+      });
+      assert.equal(replayedSync.status, 403);
+      assert.equal(replayedSync.body.code, 'INVALID_SYNC_SIGNATURE');
+
+      const fetchedImage = await fetch(`${baseUrl}/email-auth/stock/images/item-secret`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(fetchedImage.status, 200);
+      assert.deepEqual(Buffer.from(await fetchedImage.arrayBuffer()), png);
+    });
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

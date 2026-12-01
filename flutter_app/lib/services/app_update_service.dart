@@ -45,7 +45,9 @@ class AppUpdateService {
   }
 
   Future<JengaBizRelease?> latestRelease() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..badCertificateCallback = ((_, __, ___) => false);
     try {
       final request = await client
           .getUrl(Uri.parse(_updateManifestUrl))
@@ -145,7 +147,8 @@ class AppUpdateService {
     required void Function(double progress) onProgress,
   }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..badCertificateCallback = ((_, __, ___) => false);
     final updateDirectory = Directory(
       '${(await getTemporaryDirectory()).path}/jengabiz_updates',
     );

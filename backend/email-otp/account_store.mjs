@@ -3,6 +3,7 @@ import {
   createDecipheriv,
   createHash,
   createHmac,
+  hkdfSync,
   randomBytes,
   randomUUID,
   scryptSync,
@@ -31,6 +32,8 @@ const DUMMY_SALT = Buffer.alloc(16, 0x5a);
 const DUMMY_HASH = scryptSync('not-a-real-password', DUMMY_SALT, 64);
 const MAX_STOCK_IMAGE_STORAGE_BYTES = Math.floor(5.1 * 1024 * 1024 * 1024); // 5.1 GB per user (5,476,083,302 bytes)
 const MAX_PROFILE_IMAGE_BYTES = 1024 * 1024;
+const BLOB_MAGIC = Buffer.from('JBENC1');
+const REDACTED_TEXT = '[encrypted]';
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const IMAGE_EXTENSIONS = {
   'image/jpeg': 'jpg',
@@ -52,7 +55,17 @@ const COUNTY_BY_KEY = new Map(KENYAN_COUNTIES.map((county) => [
 ]));
 COUNTY_BY_KEY.set('nairobcity', 'Nairobi');
 
-export function initializeAccountStore(db, { encryptPhone, hashPhone }) {
+export function initializeAccountStore(
+  db,
+  {
+    encryptPhone,
+    decryptPhone,
+    hashPhone,
+    encryptText,
+    decryptText,
+    encryptBlob,
+  },
+) {
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
@@ -201,6 +214,29 @@ export function initializeAccountStore(db, { encryptPhone, hashPhone }) {
   if (!accountColumns.has('status')) {
     db.exec("ALTER TABLE accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
   }
+  if (!accountColumns.has('name_ciphertext')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN name_ciphertext TEXT');
+  }
+  if (!accountColumns.has('shop_name_ciphertext')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN shop_name_ciphertext TEXT');
+  }
+  if (!accountColumns.has('county_ciphertext')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN county_ciphertext TEXT');
+  }
+
+  const sessionColumns = new Set(
+    db.prepare('PRAGMA table_info(sessions)').all().map((column) => column.name),
+  );
+  if (!sessionColumns.has('sync_key_ciphertext')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN sync_key_ciphertext TEXT');
+  }
+
+  const stockColumns = new Set(
+    db.prepare('PRAGMA table_info(stock_items)').all().map((column) => column.name),
+  );
+  if (!stockColumns.has('payload_ciphertext')) {
+    db.exec('ALTER TABLE stock_items ADD COLUMN payload_ciphertext TEXT');
+  }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS accounts_referral_code_unique
       ON accounts(referral_code) WHERE referral_code IS NOT NULL;
@@ -282,6 +318,152 @@ export function initializeAccountStore(db, { encryptPhone, hashPhone }) {
       throw error;
     }
   }
+
+  if (typeof encryptText === 'function') {
+    const legacyAccounts = db.prepare(`
+      SELECT id, name, shop_name, county, phone, phone_ciphertext,
+        name_ciphertext, shop_name_ciphertext, county_ciphertext
+      FROM accounts
+      WHERE name_ciphertext IS NULL
+        OR shop_name_ciphertext IS NULL
+        OR county_ciphertext IS NULL
+        OR name <> ?
+        OR shop_name <> ?
+        OR county <> ''
+    `).all(REDACTED_TEXT, REDACTED_TEXT);
+    if (legacyAccounts.length) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const updateAccount = db.prepare(`
+          UPDATE accounts
+          SET name = ?, shop_name = ?, county = '',
+            name_ciphertext = ?, shop_name_ciphertext = ?, county_ciphertext = ?,
+            phone = '', phone_ciphertext = COALESCE(phone_ciphertext, ?),
+            phone_hash = COALESCE(phone_hash, ?)
+          WHERE id = ?
+        `);
+        for (const row of legacyAccounts) {
+          const decryptedName = row.name_ciphertext && typeof decryptText === 'function'
+            ? (decryptText(row.name_ciphertext, `account:${row.id}:name`) ?? row.name)
+            : (row.name === REDACTED_TEXT ? '' : row.name);
+          const decryptedShop = row.shop_name_ciphertext && typeof decryptText === 'function'
+            ? (decryptText(row.shop_name_ciphertext, `account:${row.id}:shop_name`) ?? row.shop_name)
+            : (row.shop_name === REDACTED_TEXT ? '' : row.shop_name);
+          const decryptedCounty = row.county_ciphertext && typeof decryptText === 'function'
+            ? (decryptText(row.county_ciphertext, `account:${row.id}:county`) ?? row.county)
+            : row.county;
+          const plainPhone = row.phone_ciphertext && typeof decryptPhone === 'function'
+            ? decryptPhone(row.phone_ciphertext)
+            : row.phone;
+          updateAccount.run(
+            REDACTED_TEXT,
+            REDACTED_TEXT,
+            row.name_ciphertext ?? encryptText(decryptedName, `account:${row.id}:name`),
+            row.shop_name_ciphertext ?? encryptText(decryptedShop, `account:${row.id}:shop_name`),
+            row.county_ciphertext ?? encryptText(decryptedCounty ?? '', `account:${row.id}:county`),
+            encryptPhone(plainPhone),
+            hashPhone(plainPhone),
+            row.id,
+          );
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    const legacyStock = db.prepare(`
+      SELECT account_id, id, name, category, price, cost_price,
+        stock_remaining, units_sold, sku, image_url, reorder_level
+      FROM stock_items
+      WHERE payload_ciphertext IS NULL
+    `).all();
+    if (legacyStock.length) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const updateStock = db.prepare(`
+          UPDATE stock_items
+          SET payload_ciphertext = ?,
+            name = ?, category = 'encrypted',
+            price = 0, cost_price = 0, stock_remaining = 0,
+            units_sold = 0, sku = '', image_url = '', reorder_level = 0
+          WHERE account_id = ? AND id = ?
+        `);
+        for (const row of legacyStock) {
+          const payload = {
+            id: row.id,
+            name: row.name,
+            category: row.category,
+            price: Number(row.price),
+            costPrice: Number(row.cost_price),
+            stockRemaining: Number(row.stock_remaining),
+            unitsSold: Number(row.units_sold),
+            sku: row.sku,
+            imageUrl: row.image_url,
+            reorderLevel: Number(row.reorder_level),
+          };
+          updateStock.run(
+            encryptText(JSON.stringify(payload), `stock:${row.account_id}:${row.id}`),
+            REDACTED_TEXT,
+            row.account_id,
+            row.id,
+          );
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+  }
+
+  if (typeof encryptBlob === 'function') {
+    const isEncryptedBlob = (value) => {
+      if (!value || value.length < BLOB_MAGIC.length) return true;
+      return Buffer.from(value).subarray(0, BLOB_MAGIC.length).equals(BLOB_MAGIC);
+    };
+    const migrateTableBlobs = (selectSql, updateSql, aadForRow, keyArgs) => {
+      const rows = db.prepare(selectSql).all();
+      const pending = rows.filter((r) => !isEncryptedBlob(r.image_data));
+      if (!pending.length) return;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const stmt = db.prepare(updateSql);
+        for (const row of pending) {
+          stmt.run(encryptBlob(Buffer.from(row.image_data), aadForRow(row)), ...keyArgs(row));
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    };
+    migrateTableBlobs(
+      'SELECT account_id, item_id, image_data FROM stock_images WHERE length(image_data) > 0',
+      'UPDATE stock_images SET image_data = ? WHERE account_id = ? AND item_id = ?',
+      (row) => `stock-image:${row.account_id}:${row.item_id}`,
+      (row) => [row.account_id, row.item_id],
+    );
+    migrateTableBlobs(
+      'SELECT account_id, image_data FROM account_profile_images WHERE length(image_data) > 0',
+      'UPDATE account_profile_images SET image_data = ? WHERE account_id = ?',
+      (row) => `profile-image:${row.account_id}`,
+      (row) => [row.account_id],
+    );
+    migrateTableBlobs(
+      'SELECT id, account_id, image_data FROM account_profile_image_collection WHERE length(image_data) > 0',
+      'UPDATE account_profile_image_collection SET image_data = ? WHERE id = ?',
+      (row) => `profile-collection:${row.account_id}`,
+      (row) => [row.id],
+    );
+    migrateTableBlobs(
+      'SELECT id, account_id, image_data FROM account_security_captures WHERE length(image_data) > 0',
+      'UPDATE account_security_captures SET image_data = ? WHERE id = ?',
+      (row) => `security-capture:${row.account_id}`,
+      (row) => [row.id],
+    );
+  }
   return db;
 }
 
@@ -293,15 +475,25 @@ function generateReferralCode(db) {
   return code;
 }
 
-function profile(row, decryptPhone) {
+function profile(row, decryptPhone, decryptText) {
+  const id = row.id ?? row.account_id;
+  const decryptedName = row.name_ciphertext && typeof decryptText === 'function'
+    ? decryptText(row.name_ciphertext, `account:${id}:name`)
+    : null;
+  const decryptedShop = row.shop_name_ciphertext && typeof decryptText === 'function'
+    ? decryptText(row.shop_name_ciphertext, `account:${id}:shop_name`)
+    : null;
+  const decryptedCounty = row.county_ciphertext && typeof decryptText === 'function'
+    ? decryptText(row.county_ciphertext, `account:${id}:county`)
+    : null;
   return {
-    id: row.id,
-    name: row.name,
-    shopName: row.shop_name,
+    id,
+    name: decryptedName ?? (row.name === REDACTED_TEXT ? '' : (row.name ?? '')),
+    shopName: decryptedShop ?? (row.shop_name === REDACTED_TEXT ? '' : (row.shop_name ?? '')),
     phone: row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : (row.phone ?? ''),
     email: row.email,
     country: row.country ?? '',
-    county: row.county ?? '',
+    county: decryptedCounty ?? (row.county ?? ''),
     countyDetected: row.county_detected === 1,
     referralCode: row.referral_code ?? '',
     createdAt: row.created_at,
@@ -385,6 +577,8 @@ export function createAccountStore(db, {
   now = Date.now,
   phoneEncryptionKey = process.env.JENGABIZ_PHONE_ENCRYPTION_KEY,
   phoneHashKey = process.env.JENGABIZ_PHONE_HASH_KEY,
+  dbEncryptionKey = process.env.JENGABIZ_DB_ENCRYPTION_KEY || process.env.JENGABIZ_PHONE_ENCRYPTION_KEY,
+  keyFilePath = '',
   adminEmail = process.env.JENGABIZ_ADMIN_EMAIL,
   adminName = process.env.JENGABIZ_ADMIN_NAME || 'MF Technologies Admin',
   adminPasswordSalt = process.env.JENGABIZ_ADMIN_PASSWORD_SALT,
@@ -452,16 +646,77 @@ export function createAccountStore(db, {
       } catch {}
     }
   }
-  function readKey(value) {
+  function readOrCreateVaultKey(explicitKey, filePath) {
+    if (typeof explicitKey === 'string' && /^[a-f0-9]{64}$/i.test(explicitKey)) {
+      return Buffer.from(explicitKey, 'hex');
+    }
+    if (Buffer.isBuffer(explicitKey) && explicitKey.length === 32) {
+      return explicitKey;
+    }
+    if (typeof filePath === 'string' && filePath.trim()) {
+      const target = filePath.trim();
+      try {
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        applyPermissions(dirname(target), 0o700);
+        if (existsSync(target)) {
+          const existingHex = readFileSync(target, 'utf8').trim();
+          if (/^[a-f0-9]{64}$/i.test(existingHex)) {
+            applyPermissions(target, 0o600);
+            return Buffer.from(existingHex, 'hex');
+          }
+        }
+        const generated = randomBytes(32);
+        writeFileSync(target, generated.toString('hex'), { mode: 0o600 });
+        applyPermissions(target, 0o600);
+        return generated;
+      } catch {
+        // Fall through to ephemeral in-memory key when directory is unavailable.
+      }
+    }
+    return randomBytes(32);
+  }
+
+  function readKey(value, fallbackBuffer = null) {
     if (typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)) {
       return Buffer.from(value, 'hex');
     }
     if (Buffer.isBuffer(value) && value.length === 32) return value;
-    return randomBytes(32);
+    return fallbackBuffer ?? randomBytes(32);
   }
 
-  const encryptionKey = readKey(phoneEncryptionKey);
-  const phonePepper = readKey(phoneHashKey);
+  const vaultMasterKey = readOrCreateVaultKey(dbEncryptionKey, keyFilePath);
+  const encryptionKey = readKey(phoneEncryptionKey, vaultMasterKey);
+  const phonePepper = readKey(
+    phoneHashKey,
+    Buffer.from(
+      hkdfSync(
+        'sha256',
+        vaultMasterKey,
+        Buffer.from('jengabiz-phone-hash-v1'),
+        Buffer.from('pepper'),
+        32,
+      ),
+    ),
+  );
+  const fieldKey = Buffer.from(
+    hkdfSync(
+      'sha256',
+      vaultMasterKey,
+      Buffer.from('jengabiz-sqlite-vault-v1'),
+      Buffer.from('fields'),
+      32,
+    ),
+  );
+  const blobKey = Buffer.from(
+    hkdfSync(
+      'sha256',
+      vaultMasterKey,
+      Buffer.from('jengabiz-sqlite-vault-v1'),
+      Buffer.from('blobs'),
+      32,
+    ),
+  );
+
   const normalizedPhone = (value) => String(value ?? '').replace(/\D/g, '');
   function encryptPhone(value) {
     const plaintext = String(value ?? '');
@@ -482,12 +737,122 @@ export function createAccountStore(db, {
       return '';
     }
   }
+  function encryptText(value, aad = '') {
+    const plaintext = String(value ?? '');
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', fieldKey, iv);
+    if (aad) cipher.setAAD(Buffer.from(aad, 'utf8'));
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    return `v1:${Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url')}`;
+  }
+  function decryptText(value, aad = '') {
+    if (typeof value !== 'string' || !value.startsWith('v1:')) return null;
+    try {
+      const packed = Buffer.from(value.slice(3), 'base64url');
+      if (packed.length < 28) return null;
+      const decipher = createDecipheriv('aes-256-gcm', fieldKey, packed.subarray(0, 12));
+      if (aad) decipher.setAAD(Buffer.from(aad, 'utf8'));
+      decipher.setAuthTag(packed.subarray(12, 28));
+      return Buffer.concat([decipher.update(packed.subarray(28)), decipher.final()]).toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  function encryptBlob(buffer, aad = '') {
+    if (!buffer || buffer.length === 0) return Buffer.alloc(0);
+    const raw = Buffer.from(buffer);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', blobKey, iv);
+    if (aad) cipher.setAAD(Buffer.from(aad, 'utf8'));
+    const encrypted = Buffer.concat([cipher.update(raw), cipher.final()]);
+    return Buffer.concat([BLOB_MAGIC, iv, cipher.getAuthTag(), encrypted]);
+  }
+  function decryptBlob(buffer, aad = '') {
+    if (!buffer || buffer.length === 0) return Buffer.alloc(0);
+    const packed = Buffer.from(buffer);
+    if (packed.length < BLOB_MAGIC.length + 28 || !packed.subarray(0, BLOB_MAGIC.length).equals(BLOB_MAGIC)) {
+      return packed;
+    }
+    try {
+      const offset = BLOB_MAGIC.length;
+      const decipher = createDecipheriv('aes-256-gcm', blobKey, packed.subarray(offset, offset + 12));
+      if (aad) decipher.setAAD(Buffer.from(aad, 'utf8'));
+      decipher.setAuthTag(packed.subarray(offset + 12, offset + 28));
+      return Buffer.concat([decipher.update(packed.subarray(offset + 28)), decipher.final()]);
+    } catch {
+      return Buffer.alloc(0);
+    }
+  }
   function hashPhone(value) {
     const normalized = normalizedPhone(value);
     return normalized ? createHmac('sha256', phonePepper).update(normalized).digest('hex') : null;
   }
 
-  initializeAccountStore(db, { encryptPhone, hashPhone });
+  function decryptAccountRow(row) {
+    if (!row) return null;
+    const id = row.id ?? row.account_id;
+    const name = (row.name_ciphertext ? decryptText(row.name_ciphertext, `account:${id}:name`) : null) ??
+      (row.name === REDACTED_TEXT ? '' : (row.name ?? ''));
+    const shopName = (row.shop_name_ciphertext ? decryptText(row.shop_name_ciphertext, `account:${id}:shop_name`) : null) ??
+      (row.shop_name === REDACTED_TEXT ? '' : (row.shop_name ?? row.shopName ?? ''));
+    const county = (row.county_ciphertext ? decryptText(row.county_ciphertext, `account:${id}:county`) : null) ??
+      (row.county ?? '');
+    const phone = row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : (row.phone ?? '');
+    return {
+      ...row,
+      id,
+      name,
+      shopName,
+      shop_name: shopName,
+      county,
+      phone,
+    };
+  }
+
+  function decryptStockRow(row) {
+    const accountId = row.account_id ?? row.accountId;
+    if (row.payload_ciphertext && accountId) {
+      const jsonText = decryptText(row.payload_ciphertext, `stock:${accountId}:${row.id}`);
+      if (jsonText) {
+        try {
+          const parsed = JSON.parse(jsonText);
+          return {
+            id: row.id,
+            name: String(parsed.name ?? ''),
+            category: String(parsed.category ?? 'General'),
+            price: Number(parsed.price ?? 0),
+            costPrice: Number(parsed.costPrice ?? 0),
+            stockRemaining: Number(parsed.stockRemaining ?? 0),
+            unitsSold: Number(parsed.unitsSold ?? 0),
+            sku: String(parsed.sku ?? ''),
+            imageUrl: String(parsed.imageUrl ?? ''),
+            reorderLevel: Number(parsed.reorderLevel ?? 10),
+          };
+        } catch {}
+      }
+    }
+    return {
+      id: row.id,
+      name: row.name === REDACTED_TEXT ? '' : (row.name ?? ''),
+      category: row.category === 'encrypted' ? 'General' : (row.category ?? 'General'),
+      price: Number(row.price ?? 0),
+      costPrice: Number(row.costPrice ?? row.cost_price ?? 0),
+      stockRemaining: Number(row.stockRemaining ?? row.stock_remaining ?? 0),
+      unitsSold: Number(row.unitsSold ?? row.units_sold ?? 0),
+      sku: row.sku ?? '',
+      imageUrl: row.imageUrl ?? row.image_url ?? '',
+      reorderLevel: Number(row.reorderLevel ?? row.reorder_level ?? 10),
+    };
+  }
+
+  initializeAccountStore(db, {
+    encryptPhone,
+    decryptPhone,
+    hashPhone,
+    encryptText,
+    decryptText,
+    encryptBlob,
+  });
 
   const normalizedAdminEmail = String(adminEmail ?? '').trim().toLowerCase();
   if (normalizedAdminEmail && adminPasswordSalt && adminPasswordHash &&
@@ -529,22 +894,45 @@ export function createAccountStore(db, {
     const insert = db.prepare(`
       INSERT INTO stock_items
         (account_id, id, name, category, price, cost_price, stock_remaining,
-         units_sold, sku, image_url, reorder_level)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         units_sold, sku, image_url, reorder_level, payload_ciphertext)
+      VALUES (?, ?, ?, 'encrypted', 0, 0, 0, 0, '', '', 0, ?)
     `);
     for (const item of items) {
-      insert.run(accountId, item.id, item.name, item.category, item.price,
-        item.costPrice, item.stockRemaining, item.unitsSold, item.sku,
-        item.imageUrl, item.reorderLevel);
+      const payloadCiphertext = encryptText(
+        JSON.stringify({
+          id: item.id,
+          name: item.name,
+          category: item.category,
+          price: item.price,
+          costPrice: item.costPrice,
+          stockRemaining: item.stockRemaining,
+          unitsSold: item.unitsSold,
+          sku: item.sku,
+          imageUrl: item.imageUrl,
+          reorderLevel: item.reorderLevel,
+        }),
+        `stock:${accountId}:${item.id}`,
+      );
+      insert.run(accountId, item.id, REDACTED_TEXT, payloadCiphertext);
     }
   }
 
   function createSession(accountId) {
     const token = randomBytes(32).toString('base64url');
+    const syncSigningKey = randomBytes(32).toString('base64url');
+    const tokenHash = hashToken(token);
     const timestamp = now();
-    db.prepare('INSERT INTO sessions (token_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-      .run(hashToken(token), accountId, PERSISTENT_SESSION_EXPIRY, timestamp);
-    return token;
+    db.prepare(`
+      INSERT INTO sessions (token_hash, account_id, expires_at, created_at, sync_key_ciphertext)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      tokenHash,
+      accountId,
+      PERSISTENT_SESSION_EXPIRY,
+      timestamp,
+      encryptText(syncSigningKey, `session:${tokenHash}`),
+    );
+    return { token, syncSigningKey };
   }
 
   function hashToken(value) {
@@ -580,7 +968,7 @@ export function createAccountStore(db, {
       const normalizedCode = String(referralCode).trim().toUpperCase();
       const normalizedCounty = normalizeKenyanCounty(county);
       const referrer = normalizedCode
-        ? db.prepare('SELECT * FROM accounts WHERE referral_code = ?').get(normalizedCode)
+        ? decryptAccountRow(db.prepare('SELECT * FROM accounts WHERE referral_code = ?').get(normalizedCode))
         : null;
       if (normalizedCode && !referrer) return { invalidReferral: true };
       if (referrer) {
@@ -597,20 +985,24 @@ export function createAccountStore(db, {
       const id = `usr_${randomUUID()}`;
       const createdAt = new Date(now()).toISOString();
       const salt = randomBytes(16);
+      const safeCounty = normalizedCounty ?? '';
       db.prepare(`
         INSERT INTO accounts
           (id, email, name, shop_name, phone, phone_ciphertext, phone_hash,
+           name_ciphertext, shop_name_ciphertext, county_ciphertext,
            country, county, county_detected, referral_code, password_salt, password_hash, created_at)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
       `).run(
         id,
         email,
-        name,
-        shopName,
+        REDACTED_TEXT,
+        REDACTED_TEXT,
         encryptPhone(phone),
         hashPhone(phone),
+        encryptText(name, `account:${id}:name`),
+        encryptText(shopName, `account:${id}:shop_name`),
+        encryptText(safeCounty, `account:${id}:county`),
         'KE',
-        normalizedCounty ?? '',
         normalizedCounty && normalizedCode ? 1 : 0,
         generateReferralCode(db),
         salt.toString('hex'),
@@ -631,10 +1023,11 @@ export function createAccountStore(db, {
           now(),
         );
       }
-      const token = createSession(id);
+      const session = createSession(id);
       return {
         conflict: false,
-        sessionToken: token,
+        sessionToken: session.token,
+        syncSigningKey: session.syncSigningKey,
         user: {
           id,
           email,
@@ -642,7 +1035,7 @@ export function createAccountStore(db, {
           shopName,
           phone,
           country: 'KE',
-          county: normalizedCounty ?? '',
+          county: safeCounty,
           referralCode: db.prepare('SELECT referral_code FROM accounts WHERE id = ?').get(id).referral_code,
           createdAt,
         },
@@ -654,7 +1047,9 @@ export function createAccountStore(db, {
     const normalizedCounty = normalizeKenyanCounty(county);
     if (!normalizedCounty) return null;
     return withTransaction(() => {
-      const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
+      const account = decryptAccountRow(
+        db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId),
+      );
       if (!account) return null;
       const hasRewards = db.prepare(`
         SELECT 1 FROM referral_rewards
@@ -665,17 +1060,18 @@ export function createAccountStore(db, {
           normalizeKenyanCounty(account.county) !== normalizedCounty) {
         return false;
       }
-      db.prepare('UPDATE accounts SET country = ?, county = ?, county_detected = 1 WHERE id = ?')
-        .run('KE', normalizedCounty, accountId);
-      return profile(db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId), decryptPhone);
+      db.prepare('UPDATE accounts SET country = ?, county = ?, county_ciphertext = ?, county_detected = 1 WHERE id = ?')
+        .run('KE', '', encryptText(normalizedCounty, `account:${accountId}:county`), accountId);
+      return profile(db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId), decryptPhone, decryptText);
     });
   }
 
   function getReferralSummary(accountId) {
-    const account = db.prepare(
-      'SELECT referral_code, country, county, county_detected FROM accounts WHERE id = ?',
+    const accountRow = db.prepare(
+      'SELECT id, referral_code, country, county, county_ciphertext, county_detected FROM accounts WHERE id = ?',
     ).get(accountId);
-    if (!account) return null;
+    if (!accountRow) return null;
+    const account = decryptAccountRow(accountRow);
     const totals = db.prepare(`
       SELECT COUNT(*) AS referralCount,
         COALESCE(SUM(points), 0) AS totalPoints,
@@ -710,8 +1106,12 @@ export function createAccountStore(db, {
     const matches = candidate.length === expected.length && timingSafeEqual(candidate, expected);
     if (!row || !matches) return null;
     if (row.status !== 'active') return { suspended: true };
-    const sessionToken = createSession(row.id);
-    return { sessionToken, user: profile(row, decryptPhone) };
+    const session = createSession(row.id);
+    return {
+      sessionToken: session.token,
+      syncSigningKey: session.syncSigningKey,
+      user: profile(row, decryptPhone, decryptText),
+    };
   }
 
   function isAccountSuspended(email) {
@@ -726,12 +1126,13 @@ export function createAccountStore(db, {
     const candidate = Buffer.from(passwordDigest(password, salt), 'hex');
     const matches = candidate.length === expected.length && timingSafeEqual(candidate, expected);
     if (!row || row.status !== 'suspended' || !matches) return null;
+    const decrypted = decryptAccountRow(row);
     return {
-      id: row.id,
-      name: row.name,
-      shopName: row.shop_name,
-      phone: row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : (row.phone ?? ''),
-      email: row.email,
+      id: decrypted.id,
+      name: decrypted.name,
+      shopName: decrypted.shopName,
+      phone: decrypted.phone,
+      email: decrypted.email,
     };
   }
 
@@ -754,14 +1155,22 @@ export function createAccountStore(db, {
     if (typeof token !== 'string' || token.length < 40 || token.length > 128) return null;
     const tokenHash = hashToken(token);
     const row = db.prepare(`
-      SELECT sessions.account_id, sessions.expires_at, accounts.*
+      SELECT sessions.account_id, sessions.expires_at, sessions.sync_key_ciphertext, accounts.*
       FROM sessions JOIN accounts ON accounts.id = sessions.account_id
       WHERE sessions.token_hash = ?
     `).get(tokenHash);
     if (!row || row.status !== 'active') return null;
     db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?')
       .run(PERSISTENT_SESSION_EXPIRY, tokenHash);
-    return { id: row.account_id, user: profile(row, decryptPhone), tokenHash };
+    const syncSigningKey = row.sync_key_ciphertext
+      ? decryptText(row.sync_key_ciphertext, `session:${tokenHash}`)
+      : null;
+    return {
+      id: row.account_id,
+      user: profile(row, decryptPhone, decryptText),
+      tokenHash,
+      syncSigningKey,
+    };
   }
 
   function publicAdmin(row) {
@@ -825,95 +1234,136 @@ export function createAccountStore(db, {
     `).all();
   }
 
+  function accountStockMap() {
+    const map = new Map();
+    const rows = db.prepare(`
+      SELECT account_id, id, name, category, price, cost_price, stock_remaining,
+        units_sold, sku, image_url, reorder_level, payload_ciphertext
+      FROM stock_items
+    `).all();
+    for (const row of rows) {
+      let list = map.get(row.account_id);
+      if (!list) {
+        list = [];
+        map.set(row.account_id, list);
+      }
+      list.push(decryptStockRow(row));
+    }
+    return map;
+  }
+
   function adminUsers(search = '', { status = 'all', limit = 60, offset = 0 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
     const term = String(search).trim().slice(0, 120).toLowerCase();
-    const filter = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : null;
     const phoneHash = hashPhone(search);
     const statusFilter = ['active', 'suspended'].includes(status) ? status : null;
-    const where = `
-      WHERE (? IS NULL OR lower(a.name) LIKE ? ESCAPE '\\'
-        OR lower(a.shop_name) LIKE ? ESCAPE '\\'
-        OR lower(a.email) LIKE ? ESCAPE '\\'
-        OR lower(a.county) LIKE ? ESCAPE '\\'
-        OR (? IS NOT NULL AND a.phone_hash = ?))
-        AND (? IS NULL OR a.status = ?)
-    `;
-    const params = [filter, filter, filter, filter, filter, phoneHash, phoneHash, statusFilter, statusFilter];
-    const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM accounts a ${where}`)
-      .get(...params).total);
+    const stockByAccount = accountStockMap();
     const rows = db.prepare(`
-      SELECT a.id, a.name, a.shop_name AS shopName, a.email,
-        a.phone_ciphertext, a.phone, a.country, a.county,
-        a.created_at AS createdAt, a.status,
-        (SELECT COUNT(*) FROM stock_items s WHERE s.account_id = a.id) AS productCount,
-        (SELECT COALESCE(SUM(stock_remaining), 0) FROM stock_items s WHERE s.account_id = a.id) AS unitsOnHand,
-        (SELECT COALESCE(SUM(units_sold), 0) FROM stock_items s WHERE s.account_id = a.id) AS unitsSold,
+      SELECT a.id, a.name, a.shop_name, a.email, a.phone_ciphertext, a.phone,
+        a.phone_hash, a.name_ciphertext, a.shop_name_ciphertext, a.county_ciphertext,
+        a.country, a.county, a.created_at AS createdAt, a.status,
         (SELECT COUNT(*) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralCount,
         (SELECT COALESCE(SUM(points), 0) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralPoints,
         (SELECT COUNT(*) FROM sessions ss WHERE ss.account_id = a.id) AS sessionCount,
         (SELECT COUNT(*) FROM notification_devices nd WHERE nd.account_id = a.id) AS deviceCount
-      FROM accounts a ${where}
-      ORDER BY a.created_at DESC LIMIT ? OFFSET ?
-    `).all(...params, safeLimit, safeOffset).map((row) => {
-      const phone = row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : row.phone;
-      const digits = normalizedPhone(phone);
+      FROM accounts a
+      WHERE (? IS NULL OR a.status = ?)
+      ORDER BY a.created_at DESC
+    `).all(statusFilter, statusFilter).map((row) => {
+      const account = decryptAccountRow(row);
+      const digits = normalizedPhone(account.phone);
+      const items = stockByAccount.get(row.id) ?? [];
+      let unitsOnHand = 0;
+      let unitsSold = 0;
+      for (const item of items) {
+        unitsOnHand += item.stockRemaining;
+        unitsSold += item.unitsSold;
+      }
       return {
         id: row.id,
-        name: row.name,
-        shopName: row.shopName,
+        name: account.name,
+        shopName: account.shopName,
         email: row.email,
         phoneMasked: digits ? `•••• ${digits.slice(-4)}` : '',
+        phoneHash: row.phone_hash,
         country: row.country,
-        county: row.county,
+        county: account.county,
         createdAt: row.createdAt,
         status: row.status,
-        productCount: Number(row.productCount),
-        unitsOnHand: Number(row.unitsOnHand),
-        unitsSold: Number(row.unitsSold),
+        productCount: items.length,
+        unitsOnHand,
+        unitsSold,
         referralCount: Number(row.referralCount),
         referralPoints: Number(row.referralPoints),
         sessionCount: Number(row.sessionCount),
         deviceCount: Number(row.deviceCount),
       };
+    }).filter((entry) => {
+      if (!term) return true;
+      return entry.name.toLowerCase().includes(term) ||
+        entry.shopName.toLowerCase().includes(term) ||
+        entry.email.toLowerCase().includes(term) ||
+        entry.county.toLowerCase().includes(term) ||
+        (phoneHash && entry.phoneHash === phoneHash);
     });
-    return { items: rows, total, limit: safeLimit, offset: safeOffset };
+    const paged = rows.slice(safeOffset, safeOffset + safeLimit).map(({ phoneHash: _, ...rest }) => rest);
+    return { items: paged, total: rows.length, limit: safeLimit, offset: safeOffset };
   }
 
   function adminUserDetails(accountId) {
     const row = db.prepare(`
-      SELECT id, name, shop_name AS shopName, email, phone_ciphertext, phone,
-        phone_hash AS phoneHash, country, county, county_detected AS countyDetected,
+      SELECT id, name, shop_name, email, phone_ciphertext, phone,
+        phone_hash AS phoneHash, name_ciphertext, shop_name_ciphertext, county_ciphertext,
+        country, county, county_detected AS countyDetected,
         referral_code AS referralCode, created_at AS createdAt, status
       FROM accounts WHERE id = ?
     `).get(accountId);
     if (!row) return null;
+    const decrypted = decryptAccountRow(row);
     const user = {
-      ...row,
-      phone: row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : row.phone,
+      id: decrypted.id,
+      name: decrypted.name,
+      shopName: decrypted.shopName,
+      email: decrypted.email,
+      phone: decrypted.phone,
+      phoneHash: row.phoneHash,
+      country: decrypted.country,
+      county: decrypted.county,
       countyDetected: row.countyDetected === 1,
+      referralCode: row.referralCode,
+      createdAt: row.createdAt,
+      status: row.status,
     };
-    delete user.phone_ciphertext;
-    const stock = db.prepare(`
-      SELECT id, name, category, price, cost_price AS costPrice,
-        stock_remaining AS stockRemaining, units_sold AS unitsSold, sku,
-        image_url AS imageUrl, reorder_level AS reorderLevel,
-        EXISTS(SELECT 1 FROM stock_images i
-          WHERE i.account_id = stock_items.account_id AND i.item_id = stock_items.id) AS hasImage
-      FROM stock_items WHERE account_id = ? ORDER BY name COLLATE NOCASE
-    `).all(accountId);
+    const storedImageIds = new Set(
+      db.prepare('SELECT item_id FROM stock_images WHERE account_id = ?').all(accountId).map((r) => r.item_id),
+    );
+    const stock = listStock(accountId)
+      .map((item) => ({ ...item, hasImage: storedImageIds.has(item.id) ? 1 : 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     const referrals = db.prepare(`
       SELECT r.id, r.points, r.created_at AS createdAt,
         CASE WHEN r.referrer_account_id = ? THEN 'invited' ELSE 'referred' END AS direction,
-        other.name AS otherName, other.shop_name AS otherShop, other.email AS otherEmail
+        other.id AS otherId, other.name AS otherName, other.shop_name AS otherShop,
+        other.name_ciphertext AS otherNameCiphertext, other.shop_name_ciphertext AS otherShopCiphertext,
+        other.email AS otherEmail
       FROM referral_rewards r
       JOIN accounts other ON other.id = CASE
         WHEN r.referrer_account_id = ? THEN r.referred_account_id
         ELSE r.referrer_account_id END
       WHERE r.referrer_account_id = ? OR r.referred_account_id = ?
       ORDER BY r.created_at DESC
-    `).all(accountId, accountId, accountId, accountId);
+    `).all(accountId, accountId, accountId, accountId).map((ref) => ({
+      id: ref.id,
+      points: ref.points,
+      createdAt: ref.createdAt,
+      direction: ref.direction,
+      otherName: (ref.otherNameCiphertext ? decryptText(ref.otherNameCiphertext, `account:${ref.otherId}:name`) : null) ??
+        (ref.otherName === REDACTED_TEXT ? '' : ref.otherName),
+      otherShop: (ref.otherShopCiphertext ? decryptText(ref.otherShopCiphertext, `account:${ref.otherId}:shop_name`) : null) ??
+        (ref.otherShop === REDACTED_TEXT ? '' : ref.otherShop),
+      otherEmail: ref.otherEmail,
+    }));
     const extra = db.prepare(`
       SELECT
         (SELECT COUNT(*) FROM sessions WHERE account_id = ?) AS sessionCount,
@@ -952,47 +1402,117 @@ export function createAccountStore(db, {
   function adminExportData(dataset = 'all') {
     const allowed = new Set(['users', 'inventory', 'referrals', 'all']);
     if (!allowed.has(dataset)) return null;
+    const stockByAccount = accountStockMap();
     const users = () => db.prepare(`
-      SELECT id, name, shop_name AS shopName, email,
-        phone_ciphertext, phone, phone_hash AS phoneHash, country, county,
-        created_at AS createdAt, status,
-        (SELECT COUNT(*) FROM stock_items s WHERE s.account_id = accounts.id) AS productCount,
-        (SELECT COALESCE(SUM(stock_remaining), 0) FROM stock_items s WHERE s.account_id = accounts.id) AS unitsOnHand,
-        (SELECT COALESCE(SUM(units_sold), 0) FROM stock_items s WHERE s.account_id = accounts.id) AS unitsSold
+      SELECT id, name, shop_name, email,
+        phone_ciphertext, phone, phone_hash AS phoneHash,
+        name_ciphertext, shop_name_ciphertext, county_ciphertext,
+        country, county, created_at AS createdAt, status
       FROM accounts ORDER BY created_at ASC
     `).all().map((row) => {
-      const phone = row.phone_ciphertext ? decryptPhone(row.phone_ciphertext) : row.phone;
-      delete row.phone_ciphertext;
-      row.phone = phone;
-      row.productCount = Number(row.productCount);
-      row.unitsOnHand = Number(row.unitsOnHand);
-      row.unitsSold = Number(row.unitsSold);
-      return row;
+      const account = decryptAccountRow(row);
+      const items = stockByAccount.get(row.id) ?? [];
+      let unitsOnHand = 0;
+      let unitsSold = 0;
+      for (const item of items) {
+        unitsOnHand += item.stockRemaining;
+        unitsSold += item.unitsSold;
+      }
+      return {
+        id: row.id,
+        name: account.name,
+        shopName: account.shopName,
+        email: row.email,
+        phone: account.phone,
+        phoneHash: row.phoneHash,
+        country: row.country,
+        county: account.county,
+        createdAt: row.createdAt,
+        status: row.status,
+        productCount: items.length,
+        unitsOnHand,
+        unitsSold,
+      };
     });
     const inventory = () => db.prepare(`
-      SELECT a.id AS accountId, a.shop_name AS shopName, a.email AS accountEmail,
-        s.id AS productId, s.name, s.category, s.price, s.cost_price AS costPrice,
-        s.stock_remaining AS stockRemaining, s.units_sold AS unitsSold,
-        s.sku, s.image_url AS imageUrl, s.reorder_level AS reorderLevel,
+      SELECT a.id AS accountId, a.shop_name, a.shop_name_ciphertext, a.email AS accountEmail,
+        s.account_id, s.id, s.name, s.category, s.price, s.cost_price,
+        s.stock_remaining, s.units_sold, s.sku, s.image_url, s.reorder_level, s.payload_ciphertext,
         EXISTS(SELECT 1 FROM stock_images i
           WHERE i.account_id = s.account_id AND i.item_id = s.id) AS hasStoredImage
       FROM stock_items s JOIN accounts a ON a.id = s.account_id
-      ORDER BY a.shop_name COLLATE NOCASE, s.name COLLATE NOCASE
-    `).all().map((row) => ({
-      ...row,
-      hasStoredImage: Boolean(row.hasStoredImage),
-    }));
+    `).all().map((row) => {
+      const item = decryptStockRow(row);
+      const account = decryptAccountRow({
+        id: row.accountId,
+        shop_name: row.shop_name,
+        shop_name_ciphertext: row.shop_name_ciphertext,
+      });
+      return {
+        accountId: row.accountId,
+        shopName: account.shopName,
+        accountEmail: row.accountEmail,
+        productId: item.id,
+        name: item.name,
+        category: item.category,
+        price: item.price,
+        costPrice: item.costPrice,
+        stockRemaining: item.stockRemaining,
+        unitsSold: item.unitsSold,
+        sku: item.sku,
+        imageUrl: item.imageUrl,
+        reorderLevel: item.reorderLevel,
+        hasStoredImage: Boolean(row.hasStoredImage),
+      };
+    }).sort((a, b) =>
+      a.shopName.localeCompare(b.shopName, undefined, { sensitivity: 'base' }) ||
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+    );
     const referrals = () => db.prepare(`
       SELECT r.id, r.points, r.created_at AS createdAt,
         referrer.id AS referrerId, referrer.name AS referrerName,
-        referrer.shop_name AS referrerShop, referrer.email AS referrerEmail,
+        referrer.name_ciphertext AS referrerNameCiphertext,
+        referrer.shop_name AS referrerShop,
+        referrer.shop_name_ciphertext AS referrerShopCiphertext,
+        referrer.email AS referrerEmail,
         referred.id AS referredId, referred.name AS referredName,
-        referred.shop_name AS referredShop, referred.email AS referredEmail
+        referred.name_ciphertext AS referredNameCiphertext,
+        referred.shop_name AS referredShop,
+        referred.shop_name_ciphertext AS referredShopCiphertext,
+        referred.email AS referredEmail
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
       JOIN accounts referred ON referred.id = r.referred_account_id
       ORDER BY r.created_at ASC
-    `).all();
+    `).all().map((row) => {
+      const referrerAcc = decryptAccountRow({
+        id: row.referrerId,
+        name: row.referrerName,
+        name_ciphertext: row.referrerNameCiphertext,
+        shop_name: row.referrerShop,
+        shop_name_ciphertext: row.referrerShopCiphertext,
+      });
+      const referredAcc = decryptAccountRow({
+        id: row.referredId,
+        name: row.referredName,
+        name_ciphertext: row.referredNameCiphertext,
+        shop_name: row.referredShop,
+        shop_name_ciphertext: row.referredShopCiphertext,
+      });
+      return {
+        id: row.id,
+        points: row.points,
+        createdAt: row.createdAt,
+        referrerId: row.referrerId,
+        referrerName: referrerAcc.name,
+        referrerShop: referrerAcc.shopName,
+        referrerEmail: row.referrerEmail,
+        referredId: row.referredId,
+        referredName: referredAcc.name,
+        referredShop: referredAcc.shopName,
+        referredEmail: row.referredEmail,
+      };
+    });
     if (dataset === 'users') return users();
     if (dataset === 'inventory') return inventory();
     if (dataset === 'referrals') return referrals();
@@ -1001,11 +1521,11 @@ export function createAccountStore(db, {
 
   function listStock(accountId) {
     return db.prepare(`
-      SELECT id, name, category, price, cost_price AS costPrice,
+      SELECT account_id, id, name, category, price, cost_price AS costPrice,
         stock_remaining AS stockRemaining, units_sold AS unitsSold,
-        sku, image_url AS imageUrl, reorder_level AS reorderLevel
+        sku, image_url AS imageUrl, reorder_level AS reorderLevel, payload_ciphertext
       FROM stock_items WHERE account_id = ? ORDER BY rowid
-    `).all(accountId);
+    `).all(accountId).map(decryptStockRow);
   }
 
   function adminOverview({ nowMs = now(), months = 6 } = {}) {
@@ -1021,20 +1541,54 @@ export function createAccountStore(db, {
         label: month.toLocaleString('en', { month: 'short', timeZone: 'UTC' }),
       };
     });
-    const totals = db.prepare(`
+    const baseTotals = db.prepare(`
       SELECT
         (SELECT COUNT(*) FROM accounts) AS shops,
         (SELECT COUNT(*) FROM accounts WHERE status = 'active') AS activeUsers,
         (SELECT COUNT(*) FROM accounts WHERE status = 'suspended') AS suspendedUsers,
         (SELECT COUNT(*) FROM stock_items) AS products,
-        (SELECT COALESCE(SUM(stock_remaining), 0) FROM stock_items) AS unitsOnHand,
-        (SELECT COALESCE(SUM(units_sold), 0) FROM stock_items) AS unitsSold,
-        (SELECT COUNT(*) FROM stock_items WHERE stock_remaining = 0) AS outOfStock,
-        (SELECT COUNT(*) FROM stock_items
-          WHERE stock_remaining > 0 AND stock_remaining <= reorder_level) AS lowStock,
         (SELECT COUNT(*) FROM referral_rewards) AS referrals,
         (SELECT COALESCE(SUM(points), 0) FROM referral_rewards) AS referralPoints
     `).get();
+    const stockRows = db.prepare(`
+      SELECT s.account_id, s.id, s.name, s.category, s.price, s.cost_price,
+        s.stock_remaining, s.units_sold, s.sku, s.image_url, s.reorder_level,
+        s.payload_ciphertext, a.shop_name, a.shop_name_ciphertext
+      FROM stock_items s JOIN accounts a ON a.id = s.account_id
+    `).all();
+    let unitsOnHand = 0;
+    let unitsSold = 0;
+    let outOfStock = 0;
+    let lowStock = 0;
+    const lowStockCandidates = [];
+    for (const row of stockRows) {
+      const item = decryptStockRow(row);
+      const acc = decryptAccountRow({
+        id: row.account_id,
+        shop_name: row.shop_name,
+        shop_name_ciphertext: row.shop_name_ciphertext,
+      });
+      unitsOnHand += item.stockRemaining;
+      unitsSold += item.unitsSold;
+      if (item.stockRemaining === 0) outOfStock += 1;
+      else if (item.stockRemaining <= item.reorderLevel) lowStock += 1;
+      if (item.stockRemaining <= item.reorderLevel) {
+        lowStockCandidates.push({
+          name: item.name,
+          category: item.category,
+          stockRemaining: item.stockRemaining,
+          reorderLevel: item.reorderLevel,
+          shopName: acc.shopName,
+        });
+      }
+    }
+    const lowStockItems = lowStockCandidates
+      .sort((a, b) =>
+        (a.stockRemaining === 0 ? 0 : 1) - (b.stockRemaining === 0 ? 0 : 1) ||
+        a.stockRemaining - b.stockRemaining ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+      )
+      .slice(0, 8);
     const firstMonth = `${monthStarts[0].key}-01T00:00:00.000Z`;
     const signups = db.prepare(`
       SELECT substr(created_at, 1, 7) AS month, COUNT(*) AS count
@@ -1043,30 +1597,61 @@ export function createAccountStore(db, {
     `).all(firstMonth);
     const signupsByMonth = new Map(signups.map((row) => [row.month, Number(row.count)]));
     const recentShops = db.prepare(`
-      SELECT a.id, a.name, a.shop_name AS shopName, a.email, a.county,
-        a.status, a.created_at AS createdAt,
+      SELECT a.id, a.name, a.shop_name, a.name_ciphertext, a.shop_name_ciphertext,
+        a.email, a.county, a.county_ciphertext, a.status, a.created_at AS createdAt,
         (SELECT COUNT(*) FROM stock_items s WHERE s.account_id = a.id) AS productCount
       FROM accounts a ORDER BY a.created_at DESC LIMIT 6
-    `).all();
-    const lowStockItems = db.prepare(`
-      SELECT s.name, s.category, s.stock_remaining AS stockRemaining,
-        s.reorder_level AS reorderLevel, a.shop_name AS shopName
-      FROM stock_items s JOIN accounts a ON a.id = s.account_id
-      WHERE s.stock_remaining <= s.reorder_level
-      ORDER BY CASE WHEN s.stock_remaining = 0 THEN 0 ELSE 1 END,
-        s.stock_remaining ASC, s.name COLLATE NOCASE LIMIT 8
-    `).all();
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      return {
+        id: row.id,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        county: acc.county,
+        status: row.status,
+        createdAt: row.createdAt,
+        productCount: Number(row.productCount),
+      };
+    });
     const recentReferrals = db.prepare(`
       SELECT r.points, r.created_at AS createdAt,
-        referrer.shop_name AS referrerShop,
-        referred.shop_name AS referredShop
+        referrer.id AS referrerId, referrer.shop_name AS referrerShop,
+        referrer.shop_name_ciphertext AS referrerShopCiphertext,
+        referred.id AS referredId, referred.shop_name AS referredShop,
+        referred.shop_name_ciphertext AS referredShopCiphertext
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
       JOIN accounts referred ON referred.id = r.referred_account_id
       ORDER BY r.created_at DESC LIMIT 6
-    `).all();
+    `).all().map((row) => ({
+      points: row.points,
+      createdAt: row.createdAt,
+      referrerShop: decryptAccountRow({
+        id: row.referrerId,
+        shop_name: row.referrerShop,
+        shop_name_ciphertext: row.referrerShopCiphertext,
+      }).shopName,
+      referredShop: decryptAccountRow({
+        id: row.referredId,
+        shop_name: row.referredShop,
+        shop_name_ciphertext: row.referredShopCiphertext,
+      }).shopName,
+    }));
+    const totals = {
+      shops: Number(baseTotals.shops),
+      activeUsers: Number(baseTotals.activeUsers),
+      suspendedUsers: Number(baseTotals.suspendedUsers),
+      products: Number(baseTotals.products),
+      unitsOnHand,
+      unitsSold,
+      outOfStock,
+      lowStock,
+      referrals: Number(baseTotals.referrals),
+      referralPoints: Number(baseTotals.referralPoints),
+    };
     return {
-      totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, Number(value)])),
+      totals,
       signups: monthStarts.map((month) => ({ ...month, count: signupsByMonth.get(month.key) ?? 0 })),
       recentShops,
       lowStockItems,
@@ -1077,88 +1662,137 @@ export function createAccountStore(db, {
   function adminShops(search = '', limit = 100) {
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
     const term = String(search).trim().slice(0, 120).toLowerCase();
-    const filter = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : null;
     return db.prepare(`
-      SELECT a.id, a.name, a.shop_name AS shopName, a.email, a.county,
-        a.created_at AS createdAt,
+      SELECT a.id, a.name, a.shop_name, a.name_ciphertext, a.shop_name_ciphertext,
+        a.email, a.county, a.county_ciphertext, a.created_at AS createdAt,
         (SELECT COUNT(*) FROM stock_items s WHERE s.account_id = a.id) AS productCount
       FROM accounts a
-      WHERE ? IS NULL OR lower(a.name) LIKE ? ESCAPE '\\'
-        OR lower(a.shop_name) LIKE ? ESCAPE '\\'
-        OR lower(a.email) LIKE ? ESCAPE '\\'
-        OR lower(a.county) LIKE ? ESCAPE '\\'
-      ORDER BY a.created_at DESC LIMIT ?
-    `).all(filter, filter, filter, filter, filter, safeLimit);
+      ORDER BY a.created_at DESC
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      return {
+        id: row.id,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        county: acc.county,
+        createdAt: row.createdAt,
+        productCount: Number(row.productCount),
+      };
+    }).filter((entry) => {
+      if (!term) return true;
+      return entry.name.toLowerCase().includes(term) ||
+        entry.shopName.toLowerCase().includes(term) ||
+        entry.email.toLowerCase().includes(term) ||
+        entry.county.toLowerCase().includes(term);
+    }).slice(0, safeLimit);
   }
 
   function adminInventory(search = '', { limit = 25, offset = 0 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 25)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
     const term = String(search).trim().slice(0, 120).toLowerCase();
-    const filter = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : null;
-    const where = `
-      WHERE ? IS NULL OR lower(s.name) LIKE ? ESCAPE '\\'
-        OR lower(s.category) LIKE ? ESCAPE '\\'
-        OR lower(s.sku) LIKE ? ESCAPE '\\'
-        OR lower(a.shop_name) LIKE ? ESCAPE '\\'
-        OR lower(a.email) LIKE ? ESCAPE '\\'
-    `;
-    const params = [filter, filter, filter, filter, filter, filter];
-    const total = Number(db.prepare(`
-      SELECT COUNT(*) AS total
-      FROM stock_items s JOIN accounts a ON a.id = s.account_id
-      ${where}
-    `).get(...params).total);
-    const items = db.prepare(`
-      SELECT s.id, s.name, s.category, s.sku, s.price,
-        s.cost_price AS costPrice,
-        s.stock_remaining AS stockRemaining, s.units_sold AS unitsSold,
-        s.reorder_level AS reorderLevel, a.shop_name AS shopName,
+    const rows = db.prepare(`
+      SELECT s.account_id, s.id, s.name, s.category, s.sku, s.price,
+        s.cost_price, s.stock_remaining, s.units_sold, s.image_url, s.reorder_level,
+        s.payload_ciphertext, a.shop_name, a.shop_name_ciphertext,
         a.email AS accountEmail,
         EXISTS(SELECT 1 FROM stock_images i
-          WHERE i.account_id = s.account_id AND i.item_id = s.id) AS hasImage,
-        CASE WHEN s.stock_remaining = 0 THEN 'Out of stock'
-          WHEN s.stock_remaining <= s.reorder_level THEN 'Low stock'
-          ELSE 'In stock' END AS status
+          WHERE i.account_id = s.account_id AND i.item_id = s.id) AS hasImage
       FROM stock_items s JOIN accounts a ON a.id = s.account_id
-      ${where}
-      ORDER BY CASE WHEN s.stock_remaining = 0 THEN 0
-        WHEN s.stock_remaining <= s.reorder_level THEN 1 ELSE 2 END,
-        s.stock_remaining ASC, s.name COLLATE NOCASE LIMIT ? OFFSET ?
-    `).all(...params, safeLimit, safeOffset);
-    return { items, total, limit: safeLimit, offset: safeOffset };
+    `).all().map((row) => {
+      const item = decryptStockRow(row);
+      const acc = decryptAccountRow({
+        id: row.account_id,
+        shop_name: row.shop_name,
+        shop_name_ciphertext: row.shop_name_ciphertext,
+      });
+      const status = item.stockRemaining === 0
+        ? 'Out of stock'
+        : item.stockRemaining <= item.reorderLevel
+          ? 'Low stock'
+          : 'In stock';
+      return {
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        sku: item.sku,
+        price: item.price,
+        costPrice: item.costPrice,
+        stockRemaining: item.stockRemaining,
+        unitsSold: item.unitsSold,
+        reorderLevel: item.reorderLevel,
+        shopName: acc.shopName,
+        accountEmail: row.accountEmail,
+        hasImage: row.hasImage,
+        status,
+      };
+    }).filter((entry) => {
+      if (!term) return true;
+      return entry.name.toLowerCase().includes(term) ||
+        entry.category.toLowerCase().includes(term) ||
+        entry.sku.toLowerCase().includes(term) ||
+        entry.shopName.toLowerCase().includes(term) ||
+        entry.accountEmail.toLowerCase().includes(term);
+    }).sort((a, b) =>
+      (a.stockRemaining === 0 ? 0 : a.stockRemaining <= a.reorderLevel ? 1 : 2) -
+        (b.stockRemaining === 0 ? 0 : b.stockRemaining <= b.reorderLevel ? 1 : 2) ||
+      a.stockRemaining - b.stockRemaining ||
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+    );
+    return {
+      items: rows.slice(safeOffset, safeOffset + safeLimit),
+      total: rows.length,
+      limit: safeLimit,
+      offset: safeOffset,
+    };
   }
 
   function adminReferrals(search = '', { limit = 25, offset = 0 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 25)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
     const term = String(search).trim().slice(0, 120).toLowerCase();
-    const filter = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : null;
-    const where = `
-      WHERE ? IS NULL OR lower(referrer.shop_name) LIKE ? ESCAPE '\\'
-        OR lower(referrer.email) LIKE ? ESCAPE '\\'
-        OR lower(referred.shop_name) LIKE ? ESCAPE '\\'
-        OR lower(referred.email) LIKE ? ESCAPE '\\'
-    `;
-    const params = [filter, filter, filter, filter, filter];
-    const joins = `
+    const rows = db.prepare(`
+      SELECT r.id, r.points, r.created_at AS createdAt,
+        referrer.id AS referrerId, referrer.shop_name AS referrerShop,
+        referrer.shop_name_ciphertext AS referrerShopCiphertext,
+        referrer.email AS referrerEmail,
+        referred.id AS referredId, referred.shop_name AS referredShop,
+        referred.shop_name_ciphertext AS referredShopCiphertext,
+        referred.email AS referredEmail
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
       JOIN accounts referred ON referred.id = r.referred_account_id
-    `;
-    const total = Number(db.prepare(`SELECT COUNT(*) AS total ${joins} ${where}`)
-      .get(...params).total);
-    const referrals = db.prepare(`
-      SELECT r.id, r.points, r.created_at AS createdAt,
-        referrer.shop_name AS referrerShop,
-        referrer.email AS referrerEmail,
-        referred.shop_name AS referredShop,
-        referred.email AS referredEmail
-      ${joins}
-      ${where}
-      ORDER BY r.created_at DESC LIMIT ? OFFSET ?
-    `).all(...params, safeLimit, safeOffset);
-    return { referrals, total, limit: safeLimit, offset: safeOffset };
+      ORDER BY r.created_at DESC
+    `).all().map((row) => ({
+      id: row.id,
+      points: row.points,
+      createdAt: row.createdAt,
+      referrerShop: decryptAccountRow({
+        id: row.referrerId,
+        shop_name: row.referrerShop,
+        shop_name_ciphertext: row.referrerShopCiphertext,
+      }).shopName,
+      referrerEmail: row.referrerEmail,
+      referredShop: decryptAccountRow({
+        id: row.referredId,
+        shop_name: row.referredShop,
+        shop_name_ciphertext: row.referredShopCiphertext,
+      }).shopName,
+      referredEmail: row.referredEmail,
+    })).filter((entry) => {
+      if (!term) return true;
+      return entry.referrerShop.toLowerCase().includes(term) ||
+        entry.referrerEmail.toLowerCase().includes(term) ||
+        entry.referredShop.toLowerCase().includes(term) ||
+        entry.referredEmail.toLowerCase().includes(term);
+    });
+    return {
+      referrals: rows.slice(safeOffset, safeOffset + safeLimit),
+      total: rows.length,
+      limit: safeLimit,
+      offset: safeOffset,
+    };
   }
 
   function replaceStock(accountId, items) {
@@ -1197,10 +1831,11 @@ export function createAccountStore(db, {
         imageData.length > MAX_PROFILE_IMAGE_BYTES) {
       return false;
     }
-    const item = db.prepare(
-      'SELECT name FROM stock_items WHERE account_id = ? AND id = ?',
+    const itemRow = db.prepare(
+      'SELECT account_id, id, name, payload_ciphertext FROM stock_items WHERE account_id = ? AND id = ?',
     ).get(accountId, itemId);
-    if (!item) return false;
+    if (!itemRow) return false;
+    const item = decryptStockRow(itemRow);
     const used = db.prepare(`
       SELECT COALESCE(SUM(length(image_data)), 0) AS bytes
       FROM stock_images WHERE account_id = ? AND item_id <> ?
@@ -1220,10 +1855,10 @@ export function createAccountStore(db, {
       const stocksDir = safeUploadPath(join(accountId, 'stocks'));
 
       if (targetPath && stocksDir) {
-        mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o755 });
-        applyPermissions(resolvedUploadsDir, 0o755);
-        mkdirSync(stocksDir, { recursive: true, mode: 0o755 });
-        applyPermissions(stocksDir, 0o755);
+        mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o700 });
+        applyPermissions(resolvedUploadsDir, 0o700);
+        mkdirSync(stocksDir, { recursive: true, mode: 0o700 });
+        applyPermissions(stocksDir, 0o700);
 
         const existingRow = db.prepare(
           'SELECT storage_path FROM stock_images WHERE account_id = ? AND item_id = ?',
@@ -1237,10 +1872,10 @@ export function createAccountStore(db, {
 
         const tempPath = join(stocksDir, `.tmp-${randomUUID()}`);
         try {
-          writeFileSync(tempPath, imageData);
-          applyPermissions(tempPath, 0o644);
+          writeFileSync(tempPath, imageData, { mode: 0o600 });
+          applyPermissions(tempPath, 0o600);
           renameSync(tempPath, targetPath);
-          applyPermissions(targetPath, 0o644);
+          applyPermissions(targetPath, 0o600);
         } catch (error) {
           try {
             if (existsSync(tempPath)) unlinkSync(tempPath);
@@ -1250,6 +1885,7 @@ export function createAccountStore(db, {
       }
     }
 
+    const encryptedBlob = encryptBlob(imageData, `stock-image:${accountId}:${itemId}`);
     db.prepare(`
       INSERT INTO stock_images (account_id, item_id, mime_type, image_data, storage_path, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -1258,7 +1894,7 @@ export function createAccountStore(db, {
         image_data = excluded.image_data,
         storage_path = excluded.storage_path,
         updated_at = excluded.updated_at
-    `).run(accountId, itemId, mimeType, imageData, relativePath, updatedAt);
+    `).run(accountId, itemId, mimeType, encryptedBlob, relativePath, updatedAt);
     return true;
   }
 
@@ -1279,10 +1915,16 @@ export function createAccountStore(db, {
     if (!row) return null;
 
     const currentAccountId = row.accountId || accountId;
+    const decryptedBlob = row.imageData && row.imageData.length > 0
+      ? decryptBlob(row.imageData, `stock-image:${currentAccountId}:${itemId}`)
+      : Buffer.alloc(0);
     let targetPath = row.storagePath ? safeUploadPath(row.storagePath) : null;
     if (resolvedUploadsDir) {
       if (!targetPath && currentAccountId) {
-        const item = db.prepare('SELECT name FROM stock_items WHERE account_id = ? AND id = ?').get(currentAccountId, itemId);
+        const itemRow = db.prepare(
+          'SELECT account_id, id, name, payload_ciphertext FROM stock_items WHERE account_id = ? AND id = ?',
+        ).get(currentAccountId, itemId);
+        const item = itemRow ? decryptStockRow(itemRow) : null;
         const safeId = itemId.replace(/[^A-Za-z0-9_-]/g, '_');
         const safeName = item?.name
           ? item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
@@ -1297,18 +1939,18 @@ export function createAccountStore(db, {
           row.storagePath = relPath;
         }
       }
-      if (targetPath && !existsSync(targetPath) && row.imageData && row.imageData.length > 0) {
+      if (targetPath && !existsSync(targetPath) && decryptedBlob.length > 0) {
         try {
           const dir = dirname(targetPath);
-          mkdirSync(dir, { recursive: true, mode: 0o755 });
-          applyPermissions(dir, 0o755);
-          writeFileSync(targetPath, row.imageData);
-          applyPermissions(targetPath, 0o644);
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          applyPermissions(dir, 0o700);
+          writeFileSync(targetPath, decryptedBlob, { mode: 0o600 });
+          applyPermissions(targetPath, 0o600);
         } catch {}
       }
     }
 
-    let finalData = row.imageData;
+    let finalData = decryptedBlob;
     if (targetPath && existsSync(targetPath)) {
       try {
         const diskData = readFileSync(targetPath);
@@ -1330,15 +1972,21 @@ export function createAccountStore(db, {
     if (!resolvedUploadsDir) return;
     try {
       const rows = db.prepare(`
-        SELECT si.account_id, si.item_id, si.mime_type, si.image_data, si.storage_path, it.name
+        SELECT si.account_id, si.item_id, si.mime_type, si.image_data, si.storage_path,
+          it.name, it.payload_ciphertext
         FROM stock_images si
         LEFT JOIN stock_items it ON it.account_id = si.account_id AND it.id = si.item_id
       `).all();
       for (const row of rows) {
         if (!row.image_data || row.image_data.length === 0) continue;
+        const decryptedBlob = decryptBlob(row.image_data, `stock-image:${row.account_id}:${row.item_id}`);
+        if (!decryptedBlob || decryptedBlob.length === 0) continue;
+        const item = row.payload_ciphertext
+          ? decryptStockRow({ account_id: row.account_id, id: row.item_id, name: row.name, payload_ciphertext: row.payload_ciphertext })
+          : { name: row.name };
         const safeId = row.item_id.replace(/[^A-Za-z0-9_-]/g, '_');
-        const safeName = row.name
-          ? row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
+        const safeName = item.name
+          ? item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
           : '';
         const ext = IMAGE_EXTENSIONS[row.mime_type] || 'jpg';
         const fileName = safeName ? `${safeName}-${safeId}.${ext}` : `stock-${safeId}.${ext}`;
@@ -1346,13 +1994,13 @@ export function createAccountStore(db, {
         const targetPath = safeUploadPath(relativePath);
         if (targetPath) {
           const stocksDir = dirname(targetPath);
-          mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o755 });
-          applyPermissions(resolvedUploadsDir, 0o755);
-          mkdirSync(stocksDir, { recursive: true, mode: 0o755 });
-          applyPermissions(stocksDir, 0o755);
+          mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o700 });
+          applyPermissions(resolvedUploadsDir, 0o700);
+          mkdirSync(stocksDir, { recursive: true, mode: 0o700 });
+          applyPermissions(stocksDir, 0o700);
           if (!existsSync(targetPath)) {
-            writeFileSync(targetPath, row.image_data);
-            applyPermissions(targetPath, 0o644);
+            writeFileSync(targetPath, decryptedBlob, { mode: 0o600 });
+            applyPermissions(targetPath, 0o600);
           }
           if (row.storage_path !== relativePath) {
             db.prepare('UPDATE stock_images SET storage_path = ? WHERE account_id = ? AND item_id = ?')
@@ -1382,12 +2030,12 @@ export function createAccountStore(db, {
     if (!account) return null;
 
     const entryId = randomUUID();
-    const recordActiveAndCollection = (storedBlob, relativePath) => withTransaction(() => {
+    const recordActiveAndCollection = (activeBlob, collectionBlob, relativePath) => withTransaction(() => {
       db.prepare(`
         INSERT INTO account_profile_image_collection
           (id, account_id, image_type, mime_type, image_data, storage_path, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(entryId, accountId, imageType, mimeType, storedBlob, relativePath, updatedAt);
+      `).run(entryId, accountId, imageType, mimeType, collectionBlob, relativePath, updatedAt);
       db.prepare(`
         INSERT INTO account_profile_images
           (account_id, image_type, mime_type, image_data, storage_path, updated_at)
@@ -1398,11 +2046,13 @@ export function createAccountStore(db, {
           image_data = excluded.image_data,
           storage_path = excluded.storage_path,
           updated_at = excluded.updated_at
-      `).run(accountId, imageType, mimeType, storedBlob, relativePath, updatedAt);
+      `).run(accountId, imageType, mimeType, activeBlob, relativePath, updatedAt);
     });
     const collectionCountFor = () => Number(db.prepare(
       'SELECT COUNT(*) AS count FROM account_profile_image_collection WHERE account_id = ?',
     ).get(accountId)?.count ?? 0);
+    const activeBlob = encryptBlob(imageData, `profile-image:${accountId}`);
+    const collectionBlob = encryptBlob(imageData, `profile-collection:${accountId}`);
 
     if (resolvedUploadsDir) {
       const isoStamp = new Date(updatedAt)
@@ -1417,16 +2067,17 @@ export function createAccountStore(db, {
       const targetPath = safeUploadPath(relativePath);
       if (!accountDir || !targetPath) return null;
 
-      mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o755 });
-      applyPermissions(resolvedUploadsDir, 0o755);
-      mkdirSync(accountDir, { recursive: true, mode: 0o755 });
-      applyPermissions(accountDir, 0o755);
+      mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o700 });
+      applyPermissions(resolvedUploadsDir, 0o700);
+      mkdirSync(accountDir, { recursive: true, mode: 0o700 });
+      applyPermissions(accountDir, 0o700);
 
       const tempPath = join(accountDir, `.tmp-${randomUUID()}`);
       try {
-        writeFileSync(tempPath, imageData);
-        applyPermissions(tempPath, 0o644);
+        writeFileSync(tempPath, imageData, { mode: 0o600 });
+        applyPermissions(tempPath, 0o600);
         renameSync(tempPath, targetPath);
+        applyPermissions(targetPath, 0o600);
       } catch (error) {
         try {
           if (existsSync(tempPath)) unlinkSync(tempPath);
@@ -1435,7 +2086,7 @@ export function createAccountStore(db, {
       }
 
       try {
-        recordActiveAndCollection(imageData, relativePath);
+        recordActiveAndCollection(activeBlob, collectionBlob, relativePath);
       } catch (error) {
         try {
           if (existsSync(targetPath)) unlinkSync(targetPath);
@@ -1452,7 +2103,7 @@ export function createAccountStore(db, {
       };
     }
 
-    recordActiveAndCollection(imageData, null);
+    recordActiveAndCollection(activeBlob, collectionBlob, null);
     return {
       id: entryId,
       imageType,
@@ -1525,21 +2176,25 @@ export function createAccountStore(db, {
       }
     }
     if (row.imageData && row.imageData.length > 0) {
-      if (row.storagePath) {
+      const decryptedBlob = decryptBlob(
+        row.imageData,
+        entryId ? `profile-collection:${accountId}` : `profile-image:${accountId}`,
+      );
+      if (row.storagePath && decryptedBlob.length > 0) {
         const fullPath = safeUploadPath(row.storagePath);
         if (fullPath && !existsSync(fullPath)) {
           try {
-            mkdirSync(dirname(fullPath), { recursive: true, mode: 0o755 });
-            applyPermissions(dirname(fullPath), 0o755);
-            writeFileSync(fullPath, row.imageData);
-            applyPermissions(fullPath, 0o644);
+            mkdirSync(dirname(fullPath), { recursive: true, mode: 0o700 });
+            applyPermissions(dirname(fullPath), 0o700);
+            writeFileSync(fullPath, decryptedBlob, { mode: 0o600 });
+            applyPermissions(fullPath, 0o600);
           } catch {}
         }
       }
       return {
         imageType: row.imageType,
         mimeType: row.mimeType,
-        imageData: Buffer.from(row.imageData),
+        imageData: decryptedBlob,
         storagePath: row.storagePath ?? null,
       };
     }
@@ -1575,7 +2230,7 @@ export function createAccountStore(db, {
         return {
           imageType: collectionFallback.imageType,
           mimeType: collectionFallback.mimeType,
-          imageData: Buffer.from(collectionFallback.imageData),
+          imageData: decryptBlob(collectionFallback.imageData, `profile-collection:${accountId}`),
           storagePath: collectionFallback.storagePath ?? null,
         };
       }
@@ -1649,16 +2304,17 @@ export function createAccountStore(db, {
       const targetPath = safeUploadPath(relativePath);
       if (!accountDir || !targetPath) return null;
 
-      mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o755 });
-      applyPermissions(resolvedUploadsDir, 0o755);
-      mkdirSync(accountDir, { recursive: true, mode: 0o755 });
-      applyPermissions(accountDir, 0o755);
+      mkdirSync(resolvedUploadsDir, { recursive: true, mode: 0o700 });
+      applyPermissions(resolvedUploadsDir, 0o700);
+      mkdirSync(accountDir, { recursive: true, mode: 0o700 });
+      applyPermissions(accountDir, 0o700);
 
       const tempPath = join(accountDir, `.tmp-${randomUUID()}`);
       try {
-        writeFileSync(tempPath, imageData);
-        applyPermissions(tempPath, 0o644);
+        writeFileSync(tempPath, imageData, { mode: 0o600 });
+        applyPermissions(tempPath, 0o600);
         renameSync(tempPath, targetPath);
+        applyPermissions(targetPath, 0o600);
       } catch (error) {
         try {
           if (existsSync(tempPath)) unlinkSync(tempPath);
@@ -1692,7 +2348,16 @@ export function createAccountStore(db, {
       INSERT INTO account_security_captures
         (id, account_id, mime_type, image_data, storage_path, seq, captured_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(entryId, accountId, mimeType, imageData, null, safeSeq, capturedAt, createdAt);
+    `).run(
+      entryId,
+      accountId,
+      mimeType,
+      encryptBlob(imageData, `security-capture:${accountId}`),
+      null,
+      safeSeq,
+      capturedAt,
+      createdAt,
+    );
 
     return {
       id: entryId,

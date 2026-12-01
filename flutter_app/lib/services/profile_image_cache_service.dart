@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'api_service.dart';
+import 'secure_local_vault.dart';
 
 class ProfileImageCacheEntry {
   const ProfileImageCacheEntry({
@@ -105,6 +106,7 @@ class ProfileImageCacheService extends ChangeNotifier {
     final directory = await getApplicationSupportDirectory();
     final imageDirectory = Directory('${directory.path}/profile-images');
     await imageDirectory.create(recursive: true);
+    await SecureLocalVault.instance.enforcePrivatePermissions(imageDirectory);
     final key = sha256.convert(utf8.encode(normalized)).toString();
     return (
       File('${imageDirectory.path}/$key.img'),
@@ -206,6 +208,8 @@ class ProfileImageCacheService extends ChangeNotifier {
     if (await metadata.exists()) await metadata.delete();
     await temporaryImage.rename(image.path);
     await temporaryMetadata.rename(metadata.path);
+    await SecureLocalVault.instance.enforcePrivatePermissions(image);
+    await SecureLocalVault.instance.enforcePrivatePermissions(metadata);
     final entry = ProfileImageCacheEntry(
       file: image,
       imageType: imageType,

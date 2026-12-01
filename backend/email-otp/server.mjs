@@ -1,9 +1,9 @@
-import { createHash, createSign, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, createSign, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { resolve4 } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { createServer } from 'node:http';
-import { mkdirSync, chmodSync, existsSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { createAccountStore, validateStockItems } from './account_store.mjs';
@@ -27,6 +27,8 @@ const SUPPORT_REQUEST_WINDOW_MS = 15 * 60 * 1000;
 const MAX_SUPPORT_REQUESTS_PER_IP = 10;
 const SUPPORT_TICKET_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_SUPPORT_TICKETS_PER_ACCOUNT = 3;
+const SYNC_SIGNATURE_MAX_SKEW_MS = 5 * 60 * 1000;
+const SYNC_NONCE_TTL_MS = 10 * 60 * 1000;
 const JENGABIZ_EMAIL_LOGO_URL = 'https://jengabiz.mftechnologies.org/assets/jengabiz_mark.png';
 const ADMIN_READ_PATHS = new Set([
   '/email-auth/admin/overview',
@@ -83,7 +85,7 @@ async function readJson(request, limit = MAX_BODY_BYTES) {
       throw error;
     }
   }
-  return JSON.parse(body || '{}');
+  return { payload: JSON.parse(body || '{}'), rawBody: body };
 }
 
 function parseUploadedImage(payload) {
@@ -153,6 +155,8 @@ export function createEmailOtpHandler({
   adminPasswordHash = process.env.JENGABIZ_ADMIN_PASSWORD_HASH || '',
   phoneEncryptionKey = process.env.JENGABIZ_PHONE_ENCRYPTION_KEY,
   phoneHashKey = process.env.JENGABIZ_PHONE_HASH_KEY,
+  dbEncryptionKey = process.env.JENGABIZ_DB_ENCRYPTION_KEY || process.env.JENGABIZ_PHONE_ENCRYPTION_KEY,
+  keyFilePath = '',
   profileUploadsDir = process.env.JENGABIZ_PROFILE_UPLOADS_DIR || '',
   profileUploadsUid = process.env.JENGABIZ_PROFILE_UPLOADS_UID,
   profileUploadsGid = process.env.JENGABIZ_PROFILE_UPLOADS_GID,
@@ -166,6 +170,8 @@ export function createEmailOtpHandler({
     adminPasswordHash,
     phoneEncryptionKey,
     phoneHashKey,
+    dbEncryptionKey,
+    keyFilePath,
     profileUploadsDir,
     profileUploadsUid,
     profileUploadsGid,
@@ -177,8 +183,54 @@ export function createEmailOtpHandler({
   const supportRequestsByIp = new Map();
   const supportTicketsByAccount = new Map();
   const verificationGrants = new Map();
+  const syncNonces = new Map();
   let cachedRelease = null;
   let cachedReleaseExpiresAt = 0;
+
+  function verifySyncSignature(request, path, rawBody, session) {
+    const rawTs = typeof request.headers['x-jenga-timestamp'] === 'string'
+      ? request.headers['x-jenga-timestamp'].trim()
+      : '';
+    const nonce = typeof request.headers['x-jenga-nonce'] === 'string'
+      ? request.headers['x-jenga-nonce'].trim()
+      : '';
+    const signature = typeof request.headers['x-jenga-signature'] === 'string'
+      ? request.headers['x-jenga-signature'].trim().toLowerCase()
+      : '';
+    const hasAnyHeader = Boolean(rawTs || nonce || signature);
+    if (!session?.syncSigningKey) {
+      return !hasAnyHeader;
+    }
+    if (!rawTs || !nonce || nonce.length > 128 || !/^[a-f0-9]{64}$/.test(signature)) {
+      return false;
+    }
+    const timestampMs = Number(rawTs);
+    const currentTime = now();
+    if (!Number.isFinite(timestampMs) ||
+        Math.abs(currentTime - timestampMs) > SYNC_SIGNATURE_MAX_SKEW_MS) {
+      return false;
+    }
+    for (const [entryKey, expiresAt] of syncNonces) {
+      if (expiresAt <= currentTime) syncNonces.delete(entryKey);
+    }
+    const nonceKey = `${session.tokenHash}\0${nonce}`;
+    if (syncNonces.has(nonceKey)) {
+      return false;
+    }
+    const bodyDigest = createHash('sha256').update(rawBody, 'utf8').digest('hex');
+    const canonical = `${request.method.toUpperCase()}\n${path}\n${rawTs}\n${nonce}\n${bodyDigest}`;
+    const expected = createHmac('sha256', Buffer.from(session.syncSigningKey, 'utf8'))
+      .update(canonical, 'utf8')
+      .digest('hex');
+    if (!safeEqualHex(expected, signature)) {
+      return false;
+    }
+    if (syncNonces.size >= 10_000) {
+      syncNonces.delete(syncNonces.keys().next().value);
+    }
+    syncNonces.set(nonceKey, currentTime + SYNC_NONCE_TTL_MS);
+    return true;
+  }
 
   function consumeRateLimit(store, key, windowMs, maxAttempts, currentTime = now()) {
     for (const [entryKey, record] of store) {
@@ -408,6 +460,7 @@ export function createEmailOtpHandler({
       }
 
       let payload;
+      let rawBody = '';
       if (request.method !== 'GET') {
         try {
           const bodyLimit = path === '/email-auth/stock/items'
@@ -415,7 +468,7 @@ export function createEmailOtpHandler({
             : (stockImageMatch || (profileImageMatch && request.method === 'PUT') || securityCaptureMatch)
               ? MAX_IMAGE_BODY_BYTES
               : MAX_BODY_BYTES;
-          payload = await readJson(request, bodyLimit);
+          ({ payload, rawBody } = await readJson(request, bodyLimit));
         } catch (error) {
           const status = error.statusCode || 400;
           return json(response, status, {
@@ -538,6 +591,7 @@ export function createEmailOtpHandler({
           return json(response, 201, {
             success: true,
             sessionToken: created.sessionToken,
+            syncSigningKey: created.syncSigningKey,
             user: created.user,
           });
         }
@@ -668,6 +722,19 @@ export function createEmailOtpHandler({
 
         const session = accounts.authenticate(bearer);
         if (!session) return json(response, 401, { success: false, message: 'Sign in again to continue.' });
+        const requiresSyncSignature =
+          (path === '/email-auth/stock/items' && request.method === 'PUT') ||
+          (stockImageMatch && request.method === 'PUT') ||
+          (profileImageMatch && ['PUT', 'DELETE'].includes(request.method)) ||
+          (path === '/email-auth/referrals/location' && request.method === 'PUT') ||
+          (securityCaptureMatch && request.method === 'POST');
+        if (requiresSyncSignature && !verifySyncSignature(request, path, rawBody, session)) {
+          return json(response, 403, {
+            success: false,
+            code: 'INVALID_SYNC_SIGNATURE',
+            message: 'Signed sync verification failed. Sign in again to refresh credentials.',
+          });
+        }
         if (path === '/email-auth/me') {
           return json(response, 200, { success: true, user: session.user });
         }
@@ -1474,12 +1541,22 @@ async function sendResendEmail({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077);
   const databasePath = process.env.DATABASE_PATH || '/data/jengabiz.sqlite';
-  mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
+  const dbDir = dirname(databasePath);
+  mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+  chmodSync(dbDir, 0o700);
   const database = new DatabaseSync(databasePath);
+  for (const entry of readdirSync(dbDir)) {
+    if (/\.sqlite(?:-wal|-shm|-journal)?$/.test(entry) || entry === '.db_vault_key') {
+      chmodSync(join(dbDir, entry), 0o600);
+    }
+  }
+  const server = createServer(createEmailOtpHandler({
+    database,
+    keyFilePath: join(dbDir, '.db_vault_key'),
+  }));
   for (const filePath of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
     if (existsSync(filePath)) chmodSync(filePath, 0o600);
   }
-  const server = createServer(createEmailOtpHandler({ database }));
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`JengaBiz account and email service listening on ${PORT}`);
   });

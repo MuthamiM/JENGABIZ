@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'secure_local_vault.dart';
+
 class StockImageCacheService {
   StockImageCacheService._();
 
@@ -85,6 +87,7 @@ class StockImageCacheService {
       if (!await imageDirectory.exists()) {
         await imageDirectory.create(recursive: true);
       }
+      await SecureLocalVault.instance.enforcePrivatePermissions(imageDirectory);
       _cachedImagesDirPath = imagesDirPath;
     }
     final key =
@@ -141,7 +144,9 @@ class StockImageCacheService {
       try {
         await temporary.writeAsBytes(data, flush: true);
         if (await target.exists()) await target.delete();
-        return await temporary.rename(target.path);
+        final saved = await temporary.rename(target.path);
+        await SecureLocalVault.instance.enforcePrivatePermissions(saved);
+        return saved;
       } catch (_) {
         try {
           if (await temporary.exists()) await temporary.delete();

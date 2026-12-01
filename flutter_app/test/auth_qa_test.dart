@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:duka_ledger/screens/auth_screen.dart';
 import 'package:duka_ledger/services/api_service.dart';
 import 'package:duka_ledger/services/db_service.dart';
@@ -112,10 +114,16 @@ void main() {
       'password sign-in stores only a salted hash and rejects a wrong password',
       () async {
     SharedPreferences.setMockInitialValues({});
+    final tempDir = Directory.systemTemp.createTempSync('jengabiz_auth_qa_');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => '/tmp',
+      (call) async => tempDir.path,
     );
     final db = JengaDB.instance;
     db.users = [];

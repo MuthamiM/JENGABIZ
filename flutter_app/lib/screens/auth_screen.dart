@@ -360,6 +360,7 @@ class _AuthScreenState extends State<AuthScreen> {
     await _api.saveSession(
       token,
       email: profile['email'] as String? ?? '',
+      syncSigningKey: response['syncSigningKey'] as String?,
     );
     await JengaDB.instance.persistAuthenticatedAccount(
       profile: Map<String, dynamic>.from(profile),

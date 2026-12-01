@@ -3,14 +3,26 @@ package com.dukaledger.duka_ledger
 import android.Manifest
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.system.Os
+import android.util.Base64
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -247,5 +259,159 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.dukaledger.duka_ledger/security",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "encrypt" -> {
+                    val plaintext = call.argument<String>("plaintext")
+                    if (plaintext == null) {
+                        result.error("invalid_args", "Missing plaintext payload.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        result.success(encryptWithKeystore(plaintext))
+                    } catch (e: Exception) {
+                        result.error("keystore_encrypt_failed", e.message, null)
+                    }
+                }
+
+                "decrypt" -> {
+                    val envelope = call.argument<String>("envelope")
+                    if (envelope == null) {
+                        result.error("invalid_args", "Missing encrypted envelope.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        result.success(decryptWithKeystore(envelope))
+                    } catch (e: Exception) {
+                        result.error("keystore_decrypt_failed", e.message, null)
+                    }
+                }
+
+                "enforcePrivatePermissions" -> {
+                    val rawPath = call.argument<String>("path")
+                    if (rawPath.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        result.success(applySandboxPermissions(rawPath))
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+
+                "getSecurityStatus" -> {
+                    result.success(collectSecurityStatus())
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun getOrCreateVaultKey(): SecretKey {
+        val alias = "jengabiz_vault_master_v1"
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptWithKeystore(plaintext: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateVaultKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val packed = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, packed, 0, iv.size)
+        System.arraycopy(ciphertext, 0, packed, iv.size, ciphertext.size)
+        return "aesgcm:v1:${Base64.encodeToString(packed, Base64.NO_WRAP)}"
+    }
+
+    private fun decryptWithKeystore(envelope: String): String {
+        if (!envelope.startsWith("aesgcm:v1:")) {
+            throw IllegalArgumentException("Unsupported envelope format.")
+        }
+        val packed = Base64.decode(envelope.removePrefix("aesgcm:v1:"), Base64.NO_WRAP)
+        if (packed.size <= 12 + 16) {
+            throw IllegalArgumentException("Truncated encrypted payload.")
+        }
+        val iv = packed.copyOfRange(0, 12)
+        val ciphertext = packed.copyOfRange(12, packed.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultKey(), GCMParameterSpec(128, iv))
+        val plaintextBytes = cipher.doFinal(ciphertext)
+        return String(plaintextBytes, StandardCharsets.UTF_8)
+    }
+
+    private fun applySandboxPermissions(rawPath: String): Boolean {
+        val target = File(rawPath).canonicalFile
+        val dataRoot = applicationContext.dataDir.canonicalPath
+        if (!target.path.startsWith(dataRoot + File.separator) && target.path != dataRoot) {
+            return false
+        }
+        if (!target.exists()) return false
+        val mode = if (target.isDirectory) 0b111_000_000 else 0b110_000_000 // 0700 or 0600
+        Os.chmod(target.path, mode)
+        return true
+    }
+
+    private fun collectSecurityStatus(): Map<String, Any> {
+        val reasons = mutableListOf<String>()
+        val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
+        if (debuggerAttached) reasons.add("debugger_attached")
+
+        val debuggableApp = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (debuggableApp) reasons.add("debuggable_build")
+
+        val rootIndicators = listOf(
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/su/bin/su",
+            "/vendor/bin/su",
+            "/data/local/xbin/su",
+            "/data/local/bin/su",
+            "/system/app/Superuser.apk",
+            "/sbin/.magisk",
+            "/data/adb/magisk",
+            "/data/adb/ksu",
+            "/data/adb/ksud",
+            "/data/adb/ap",
+        )
+        val hasRootBinary = rootIndicators.any { path -> File(path).exists() }
+        val hasTestKeys = Build.TAGS?.contains("test-keys") == true
+        val roDebuggable = try {
+            val process = Runtime.getRuntime().exec(arrayOf("getprop", "ro.debuggable"))
+            process.inputStream.bufferedReader().readText().trim() == "1"
+        } catch (_: Exception) {
+            false
+        }
+        val isRooted = hasRootBinary || hasTestKeys || roDebuggable
+        if (hasRootBinary) reasons.add("root_binary_detected")
+        if (hasTestKeys) reasons.add("test_keys_build")
+        if (roDebuggable) reasons.add("ro_debuggable_enabled")
+
+        return mapOf(
+            "isRooted" to isRooted,
+            "isDebuggerAttached" to debuggerAttached,
+            "isDebuggableApp" to debuggableApp,
+            "reasons" to reasons,
+        )
     }
 }
