@@ -2,7 +2,7 @@ import { createHash, createSign, randomBytes, randomInt, timingSafeEqual } from 
 import { resolve4 } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { createServer } from 'node:http';
-import { mkdirSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdirSync, chmodSync, existsSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -20,6 +20,9 @@ const MAX_IMAGE_BODY_BYTES = 1400 * 1024;
 const MAX_IMAGE_BYTES = 1024 * 1024;
 const MAX_LOGIN_FAILURES = 10;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_ACTION_WINDOW_MS = 15 * 60 * 1000;
+const MAX_VERIFY_ATTEMPTS_PER_IP = 30;
+const MAX_AUTH_MUTATIONS_PER_IP = 15;
 const SUPPORT_REQUEST_WINDOW_MS = 15 * 60 * 1000;
 const MAX_SUPPORT_REQUESTS_PER_IP = 10;
 const SUPPORT_TICKET_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -63,6 +66,7 @@ function json(response, status, payload) {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
   });
   response.end(JSON.stringify(payload));
@@ -168,11 +172,36 @@ export function createEmailOtpHandler({
   const challenges = new Map();
   const sendsByIp = new Map();
   const loginFailures = new Map();
+  const authActionsByIp = new Map();
   const supportRequestsByIp = new Map();
   const supportTicketsByAccount = new Map();
   const verificationGrants = new Map();
   let cachedRelease = null;
   let cachedReleaseExpiresAt = 0;
+
+  function consumeRateLimit(store, key, windowMs, maxAttempts, currentTime = now()) {
+    for (const [entryKey, record] of store) {
+      if (record.windowStartedAt + windowMs <= currentTime) {
+        store.delete(entryKey);
+      }
+    }
+    const existing = store.get(key);
+    if (existing && existing.windowStartedAt + windowMs > currentTime && existing.count >= maxAttempts) {
+      return false;
+    }
+    if (!existing && store.size >= 10000) {
+      store.delete(store.keys().next().value);
+    }
+    store.set(key, {
+      windowStartedAt: existing && existing.windowStartedAt + windowMs > currentTime
+        ? existing.windowStartedAt
+        : currentTime,
+      count: existing && existing.windowStartedAt + windowMs > currentTime
+        ? existing.count + 1
+        : 1,
+    });
+    return true;
+  }
 
   async function resolveLatestRelease() {
     if (typeof getLatestRelease === 'function') {
@@ -477,6 +506,9 @@ export function createEmailOtpHandler({
         }
 
         if (path === '/email-auth/register' || path === '/email-auth/migrate') {
+          if (!consumeRateLimit(authActionsByIp, `register\0${requestIp(request)}`, AUTH_ACTION_WINDOW_MS, MAX_AUTH_MUTATIONS_PER_IP)) {
+            return json(response, 429, { success: false, message: 'Too many account attempts. Try again later.' });
+          }
           const email = normalizeEmail(payload?.email);
           const proof = typeof payload?.verificationToken === 'string'
             ? payload.verificationToken
@@ -612,10 +644,37 @@ export function createEmailOtpHandler({
           return json(response, 200, { success: true });
         }
 
+        if (stockImageMatch && request.method === 'GET') {
+          const itemId = stockImageMatch[1];
+          const session = bearer ? accounts.authenticate(bearer) : null;
+          const storedImage = accounts.getStockImage(session?.id, itemId);
+          if (!storedImage) {
+            if (!session && !itemId.startsWith('sample_')) {
+              return json(response, 401, { success: false, message: 'Sign in again to continue.' });
+            }
+            return json(response, 404, { success: false, message: 'Product image was not found.' });
+          }
+          const imageData = Buffer.from(storedImage.imageData);
+          response.writeHead(200, {
+            'content-type': storedImage.mimeType,
+            'content-length': imageData.length,
+            'cache-control': 'public, max-age=86400',
+            'x-content-type-options': 'nosniff',
+          });
+          response.end(imageData);
+          return;
+        }
+
         const session = accounts.authenticate(bearer);
         if (!session) return json(response, 401, { success: false, message: 'Sign in again to continue.' });
         if (path === '/email-auth/me') {
           return json(response, 200, { success: true, user: session.user });
+        }
+        if (path === '/email-auth/storage') {
+          return json(response, 200, {
+            success: true,
+            storage: accounts.getStorageUsage(session.id),
+          });
         }
         if (path === '/email-auth/referrals') {
           const summary = accounts.getReferralSummary(session.id);
@@ -672,21 +731,6 @@ export function createEmailOtpHandler({
         }
         if (stockImageMatch) {
           const itemId = stockImageMatch[1];
-          if (request.method === 'GET') {
-            const storedImage = accounts.getStockImage(session.id, itemId);
-            if (!storedImage) {
-              return json(response, 404, { success: false, message: 'Product image was not found.' });
-            }
-            const imageData = Buffer.from(storedImage.imageData);
-            response.writeHead(200, {
-              'content-type': storedImage.mimeType,
-              'content-length': imageData.length,
-              'cache-control': 'private, max-age=86400',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(imageData);
-            return;
-          }
           const uploadedImage = parseUploadedImage(payload);
           if (!uploadedImage) {
             return json(response, 400, { success: false, message: 'Choose a valid JPEG, PNG, or WebP image up to 1 MB.' });
@@ -701,7 +745,7 @@ export function createEmailOtpHandler({
           if (saved === 'quota') {
             return json(response, 413, {
               success: false,
-              message: 'This shop has reached its 32 MB product image storage limit.',
+              message: 'Storage full (5.1 GB limit reached). Clear some cache or clear app data that isn\'t useful to continue uploading.',
             });
           }
           if (!saved) {
@@ -977,6 +1021,9 @@ export function createEmailOtpHandler({
       }
 
       if (path === '/email-auth/reset-password') {
+        if (!consumeRateLimit(authActionsByIp, `reset\0${requestIp(request)}`, AUTH_ACTION_WINDOW_MS, MAX_AUTH_MUTATIONS_PER_IP)) {
+          return json(response, 429, { success: false, message: 'Too many password reset attempts. Try again later.' });
+        }
         if (accounts.isAccountSuspended(email)) {
           return json(response, 403, {
             success: false,
@@ -1152,6 +1199,13 @@ export function createEmailOtpHandler({
         });
       }
 
+      if (!consumeRateLimit(authActionsByIp, `verify\0${requestIp(request)}`, AUTH_ACTION_WINDOW_MS, MAX_VERIFY_ATTEMPTS_PER_IP)) {
+        return json(response, 429, {
+          success: false,
+          verified: false,
+          message: 'Too many verification attempts. Try again later.',
+        });
+      }
       const challenge = challenges.get(email);
       const otp = typeof payload?.otp === 'string' ? payload.otp.trim() : '';
       if (!challenge || challenge.expiresAt <= now()) {
@@ -1352,10 +1406,13 @@ async function sendResendEmail({ apiKey, fromEmail, to, otp }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.umask(0o077);
   const databasePath = process.env.DATABASE_PATH || '/data/jengabiz.sqlite';
   mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
   const database = new DatabaseSync(databasePath);
-  chmodSync(databasePath, 0o600);
+  for (const filePath of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
+    if (existsSync(filePath)) chmodSync(filePath, 0o600);
+  }
   const server = createServer(createEmailOtpHandler({ database }));
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`JengaBiz account and email service listening on ${PORT}`);

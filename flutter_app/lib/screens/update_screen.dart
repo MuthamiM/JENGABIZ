@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 
 import '../services/app_update_service.dart';
 
-const _updateBlue = Color(0xFF1E6BFF);
-const _updateInk = Color(0xFF17162A);
-const _updateBg = Color(0xFFF8F8FF);
-const _updateMuted = Color(0xFF777487);
-const _updateTint = Color(0xFFE8F1FF);
-const _updateLine = Color(0xFFE4E6F0);
+const _accentBlue = Color(0xFF1E6BFF);
+const _ink = Color(0xFF17162A);
+const _bg = Color(0xFFF6F7FB);
+const _muted = Color(0xFF777487);
+const _cardBg = Colors.white;
+const _cardBorder = Color(0xFFE4E6F0);
+const _successGreen = Color(0xFF16A34A);
+const _errorRed = Color(0xFFDC2626);
 
 class UpdateScreen extends StatefulWidget {
   const UpdateScreen({
@@ -27,9 +29,8 @@ class UpdateScreen extends StatefulWidget {
 }
 
 class _UpdateScreenState extends State<UpdateScreen>
-    with WidgetsBindingObserver {
-  String _installedVersion = 'Checking…';
-  String? _latestVersion;
+    with WidgetsBindingObserver, TickerProviderStateMixin {
+  String _installedVersion = '…';
   JengaBizRelease? _release;
   String? _apkPath;
   String? _error;
@@ -37,19 +38,33 @@ class _UpdateScreenState extends State<UpdateScreen>
   bool _checking = true;
   bool _canInstall = false;
   bool _installing = false;
-  bool _showAllReleaseNotes = false;
 
   bool get _isDownloading => _downloadProgress != null;
+  bool get _isUpToDate => !_checking && _release == null && _error == null;
+  bool get _hasUpdate => _release != null;
+
+  late final AnimationController _pulseCtrl;
+  late final AnimationController _spinCtrl;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+    _spinCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    )..repeat();
     unawaited(_refresh());
   }
 
   @override
   void dispose() {
+    _pulseCtrl.dispose();
+    _spinCtrl.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -90,7 +105,6 @@ class _UpdateScreenState extends State<UpdateScreen>
       if (!mounted) return;
       setState(() {
         _installedVersion = currentVersion;
-        _latestVersion = latest?.versionName;
         _release = latest != null &&
                 (currentVersionCode == null ||
                     latest.versionCode > currentVersionCode)
@@ -98,16 +112,13 @@ class _UpdateScreenState extends State<UpdateScreen>
             : null;
         _canInstall = canInstall;
         _checking = false;
-        _showAllReleaseNotes = false;
       });
     } on Object {
       if (!mounted) return;
       setState(() {
         _release = widget.initialRelease;
-        _latestVersion = widget.initialRelease?.versionName;
         _checking = false;
-        _error =
-            'Could not check for updates. Connect to the internet and try again.';
+        _error = 'Could not check for updates. Please check your internet connection.';
       });
     }
   }
@@ -124,7 +135,7 @@ class _UpdateScreenState extends State<UpdateScreen>
       await AppUpdateService.instance.openInstallSettings();
     } on Object {
       if (mounted) {
-        setState(() => _error = 'Android could not open the install setting.');
+        setState(() => _error = 'Could not open install settings.');
       }
     }
   }
@@ -170,8 +181,8 @@ class _UpdateScreenState extends State<UpdateScreen>
         setState(() {
           _installing = false;
           _error = error.code == 'install_permission_required'
-              ? 'Allow JengaBiz to install updates in Android settings, then tap Install update.'
-              : 'Android could not open the installer. Please try again.';
+              ? 'Allow JengaBiz to install updates in Settings, then tap Install.'
+              : 'Could not start the installer. Please try again.';
         });
       }
       await _refreshInstallPermission();
@@ -180,20 +191,10 @@ class _UpdateScreenState extends State<UpdateScreen>
         setState(() {
           _installing = false;
           _downloadProgress = null;
-          _error = 'Could not start the update. Please try again.';
+          _error = 'Something went wrong. Please try again.';
         });
       }
     }
-  }
-
-  String get _primaryLabel {
-    if (_checking) return 'Checking for updates';
-    if (_isDownloading) return 'Downloading update';
-    if (_installing) return 'Opening installer';
-    if (_release != null && !_canInstall) return 'Allow app installs';
-    if (_apkPath != null) return 'Install update';
-    if (_release != null) return 'Update now';
-    return 'Check again';
   }
 
   Future<void> _onPrimaryPressed() async {
@@ -207,270 +208,296 @@ class _UpdateScreenState extends State<UpdateScreen>
 
   @override
   Widget build(BuildContext context) {
-    final release = _release;
     return Scaffold(
-      backgroundColor: _updateBg,
+      backgroundColor: _bg,
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(22, 12, 22, 24),
-            child: ConstrainedBox(
-              constraints:
-                  BoxConstraints(minHeight: constraints.maxHeight - 36),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Image.asset(
-                        'assets/jengabiz_mark.png',
-                        width: 34,
-                        height: 34,
-                        fit: BoxFit.contain,
-                      ),
-                      const SizedBox(width: 9),
-                      const Text(
-                        'JengaBiz',
-                        style: TextStyle(
-                          color: _updateInk,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: 'Not now',
+        child: Column(
+          children: [
+            _buildHeader(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                child: Column(
+                  children: [
+                    const SizedBox(height: 20),
+                    _buildStatusCard(),
+                    if (_hasUpdate) ...[
+                      const SizedBox(height: 16),
+                      _buildVersionCard(),
+                    ],
+                    if (_hasUpdate &&
+                        _release!.releaseNotes.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _buildReleaseNotesCard(),
+                    ],
+                    if (_isDownloading) ...[
+                      const SizedBox(height: 16),
+                      _buildDownloadProgress(),
+                    ],
+                    if (_error != null) ...[
+                      const SizedBox(height: 12),
+                      _buildErrorBanner(),
+                    ],
+                    const SizedBox(height: 20),
+                    _buildActionButton(),
+                    if (_hasUpdate) ...[
+                      const SizedBox(height: 8),
+                      TextButton(
                         onPressed: () => widget.onBack(_release),
-                        icon: const Icon(Icons.close_rounded),
+                        child: const Text(
+                          'Not now',
+                          style: TextStyle(
+                            color: _muted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 26),
-                  Center(
-                    child: Container(
-                      width: 142,
-                      height: 142,
-                      decoration: const BoxDecoration(
-                        color: _updateTint,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.system_update_alt_rounded,
-                        size: 66,
-                        color: _updateBlue,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 25),
-                  Text(
-                    release == null ? 'App updates' : 'Update JengaBiz',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: _updateInk,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.7,
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Text(
-                    _checking
-                        ? 'Checking the latest version…'
-                        : release == null
-                            ? 'You’re using the latest version.'
-                            : 'Version ${release.versionName} is ready to install.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: _updateMuted,
-                      fontSize: 14,
-                      height: 1.5,
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  _versionRow(release),
-                  if (release != null && release.releaseNotes.isNotEmpty) ...[
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 12),
                     const Text(
-                      'What’s new',
-                      style: TextStyle(
-                        color: _updateInk,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 9),
-                    ...(_showAllReleaseNotes || release.releaseNotes.length <= 3
-                            ? release.releaseNotes
-                            : release.releaseNotes.take(3))
-                        .map(_noteRow),
-                    if (release.releaseNotes.length > 3)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton(
-                          onPressed: () => setState(() =>
-                              _showAllReleaseNotes = !_showAllReleaseNotes),
-                          style: TextButton.styleFrom(
-                            foregroundColor: _updateBlue,
-                            padding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          child: Text(
-                            _showAllReleaseNotes ? 'Less' : 'More…',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                  if (_isDownloading) ...[
-                    const SizedBox(height: 18),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 18, horizontal: 16),
-                      decoration: BoxDecoration(
-                        color: _updateTint,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                            color: _updateBlue.withValues(alpha: 0.2)),
-                      ),
-                      child: Column(
-                        children: [
-                          SizedBox(
-                            width: 64,
-                            height: 64,
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                CircularProgressIndicator(
-                                  value: _downloadProgress,
-                                  strokeWidth: 5,
-                                  strokeCap: StrokeCap.round,
-                                  valueColor:
-                                      const AlwaysStoppedAnimation<Color>(
-                                          _updateBlue),
-                                  backgroundColor: Colors.white,
-                                ),
-                                Text(
-                                  _downloadProgress == null
-                                      ? '...'
-                                      : '${(_downloadProgress! * 100).round()}%',
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                    color: _updateInk,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            _downloadProgress == null
-                                ? 'Preparing secure download…'
-                                : 'Downloading update (${(_downloadProgress! * 100).round()}% completed)',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: _updateInk,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (_error != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _error!,
+                      'Updates are verified with a SHA-256 checksum before installation.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Color(0xFFB42335),
-                        fontSize: 12,
-                        height: 1.45,
+                      style: TextStyle(
+                        color: _muted,
+                        fontSize: 11,
+                        height: 1.5,
                       ),
                     ),
                   ],
-                  const SizedBox(height: 28),
-                  SizedBox(
-                    height: 52,
-                    child: FilledButton(
-                      onPressed: _checking || _isDownloading || _installing
-                          ? null
-                          : _onPrimaryPressed,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _updateBlue,
-                        disabledBackgroundColor:
-                            _updateBlue.withValues(alpha: .45),
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(15),
-                        ),
-                      ),
-                      child: _isDownloading || _installing
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : Text(
-                              _primaryLabel,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                    ),
-                  ),
-                  if (release != null) ...[
-                    const SizedBox(height: 7),
-                    TextButton(
-                      onPressed: () => widget.onBack(release),
-                      child: const Text(
-                        'Not now',
-                        style: TextStyle(color: _updateMuted),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 7),
-                  const Text(
-                    'The download is checksum-verified before Android opens its installer. Android will ask you to confirm the installation.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: _updateMuted,
-                      fontSize: 11,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _versionRow(JengaBizRelease? release) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: _updateLine),
-        borderRadius: BorderRadius.circular(14),
-      ),
+  // ─── Header ───────────────────────────────────────────────────────────
+
+  Widget _buildHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 8, 0),
       child: Row(
         children: [
-          Expanded(child: _versionColumn('INSTALLED', _installedVersion)),
-          const Icon(Icons.arrow_forward_rounded, color: _updateBlue, size: 19),
+          Image.asset(
+            'assets/jengabiz_mark.png',
+            width: 30,
+            height: 30,
+            fit: BoxFit.contain,
+          ),
+          const SizedBox(width: 10),
+          const Text(
+            'App Updates',
+            style: TextStyle(
+              color: _ink,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Close',
+            onPressed: () => widget.onBack(_release),
+            icon: const Icon(Icons.close_rounded, size: 22),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Status hero card ─────────────────────────────────────────────────
+
+  Widget _buildStatusCard() {
+    if (_checking) {
+      return _card(
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            _buildCheckingAnimation(),
+            const SizedBox(height: 18),
+            const Text(
+              'Checking for updates…',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _ink,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'Connecting to secure update server',
+                  style: TextStyle(
+                    color: _muted,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+                _CheckingDots(controller: _pulseCtrl),
+              ],
+            ),
+            const SizedBox(height: 4),
+          ],
+        ),
+      );
+    }
+
+    final IconData icon;
+    final Color iconColor;
+    final String title;
+    final String subtitle;
+
+    if (_isUpToDate) {
+      icon = Icons.check_circle_rounded;
+      iconColor = _successGreen;
+      title = 'You\'re up to date';
+      subtitle = 'JengaBiz $_installedVersion is the latest version.';
+    } else if (_hasUpdate) {
+      icon = Icons.system_update_rounded;
+      iconColor = _accentBlue;
+      title = 'Update available';
+      subtitle = 'Version ${_release!.versionName} is ready to install.';
+    } else {
+      icon = Icons.wifi_off_rounded;
+      iconColor = _muted;
+      title = 'Could not check';
+      subtitle = 'Connect to the internet and try again.';
+    }
+
+    return _card(
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: 0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 36, color: iconColor),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: _ink,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 13,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCheckingAnimation() {
+    return SizedBox(
+      width: 84,
+      height: 84,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Outer pulsing radar ring
+          AnimatedBuilder(
+            animation: _pulseCtrl,
+            builder: (context, _) {
+              final scale = 1.0 + (_pulseCtrl.value * 0.16);
+              final opacity = (0.28 - (_pulseCtrl.value * 0.20)).clamp(0.04, 0.3);
+              return Container(
+                width: 84 * scale,
+                height: 84 * scale,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _accentBlue.withValues(alpha: opacity),
+                ),
+              );
+            },
+          ),
+          // Middle glowing border ring
+          Container(
+            width: 68,
+            height: 68,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _accentBlue.withValues(alpha: 0.08),
+              border: Border.all(
+                color: _accentBlue.withValues(alpha: 0.28),
+                width: 1.5,
+              ),
+            ),
+          ),
+          // Spinning radar / sync icon inside elevated circle
+          RotationTransition(
+            turns: _spinCtrl,
+            child: Container(
+              width: 50,
+              height: 50,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0x181E6BFF),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.sync_rounded,
+                size: 26,
+                color: _accentBlue,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Version comparison with Redesigned 2-Arrow Line ─────────────────
+
+  Widget _buildVersionCard() {
+    final release = _release!;
+    return _card(
+      child: Row(
+        children: [
           Expanded(
-            child: _versionColumn(
-              'LATEST',
-              release?.versionName ?? _latestVersion ?? _installedVersion,
+            child: _versionBadge(
+              label: 'Installed',
+              version: _installedVersion,
+              color: _muted,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: _buildTwoArrowLine(),
+          ),
+          Expanded(
+            child: _versionBadge(
+              label: 'New',
+              version: release.versionName,
+              color: _accentBlue,
               alignEnd: true,
             ),
           ),
@@ -479,26 +506,93 @@ class _UpdateScreenState extends State<UpdateScreen>
     );
   }
 
-  Widget _versionColumn(String label, String version, {bool alignEnd = false}) {
+  Widget _buildTwoArrowLine() {
+    return SizedBox(
+      width: 76,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Horizontal gradient connecting line
+          Container(
+            height: 2,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  _cardBorder,
+                  _accentBlue.withValues(alpha: 0.5),
+                  _accentBlue,
+                ],
+              ),
+              borderRadius: BorderRadius.circular(1),
+            ),
+          ),
+          // 2-Arrow Pill Badge
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _accentBlue.withValues(alpha: 0.28),
+                width: 1.2,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: _accentBlue.withValues(alpha: 0.12),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.keyboard_double_arrow_right_rounded,
+                  size: 19,
+                  color: _accentBlue,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _versionBadge({
+    required String label,
+    required String version,
+    required Color color,
+    bool alignEnd = false,
+  }) {
     return Column(
       crossAxisAlignment:
           alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: _updateMuted,
-            fontSize: 9,
-            fontWeight: FontWeight.w800,
-            letterSpacing: .6,
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label.toUpperCase(),
+            style: TextStyle(
+              color: color,
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.6,
+            ),
           ),
         ),
-        const SizedBox(height: 3),
+        const SizedBox(height: 6),
         Text(
           version,
-          style: const TextStyle(
-            color: _updateInk,
-            fontSize: 14,
+          style: TextStyle(
+            color: color == _muted ? _ink : color,
+            fontSize: 16,
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -506,28 +600,257 @@ class _UpdateScreenState extends State<UpdateScreen>
     );
   }
 
-  Widget _noteRow(String note) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.only(top: 2),
-              child: Icon(Icons.check_circle_rounded,
-                  size: 16, color: _updateBlue),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                note,
-                style: const TextStyle(
-                  color: _updateMuted,
-                  fontSize: 13,
-                  height: 1.45,
+  // ─── Release notes ────────────────────────────────────────────────────
+
+  Widget _buildReleaseNotesCard() {
+    final notes = _release!.releaseNotes;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.new_releases_rounded, size: 16, color: _accentBlue),
+              SizedBox(width: 6),
+              Text(
+                'What\'s new',
+                style: TextStyle(
+                  color: _ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...notes.take(6).map(
+                (note) => Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: _Dot(),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          note,
+                          style: const TextStyle(
+                            color: _muted,
+                            fontSize: 13,
+                            height: 1.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Download progress ────────────────────────────────────────────────
+
+  Widget _buildDownloadProgress() {
+    final pct = ((_downloadProgress ?? 0) * 100).round();
+    return _card(
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: _downloadProgress,
+                    minHeight: 8,
+                    valueColor:
+                        const AlwaysStoppedAnimation<Color>(_accentBlue),
+                    backgroundColor: _accentBlue.withValues(alpha: 0.1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                '$pct%',
+                style: const TextStyle(
+                  color: _ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _downloadProgress == null || _downloadProgress == 0
+                ? 'Preparing secure download…'
+                : pct >= 100
+                    ? 'Verifying checksum…'
+                    : 'Downloading update…',
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
             ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Error banner ─────────────────────────────────────────────────────
+
+  Widget _buildErrorBanner() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: _errorRed.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _errorRed.withValues(alpha: 0.15)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline_rounded, size: 18, color: _errorRed),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _error!,
+              style: const TextStyle(
+                color: _errorRed,
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── CTA Button ───────────────────────────────────────────────────────
+
+  Widget _buildActionButton() {
+    final String label;
+    final bool busy = _checking || _isDownloading || _installing;
+
+    if (_checking) {
+      label = 'Checking…';
+    } else if (_isDownloading) {
+      label = 'Downloading…';
+    } else if (_installing) {
+      label = 'Installing…';
+    } else if (_hasUpdate && !_canInstall) {
+      label = 'Allow app installs';
+    } else if (_apkPath != null) {
+      label = 'Install update';
+    } else if (_hasUpdate) {
+      label = 'Download & install';
+    } else {
+      label = 'Check again';
+    }
+
+    return SizedBox(
+      width: double.infinity,
+      height: 50,
+      child: FilledButton(
+        onPressed: busy ? null : _onPrimaryPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: _accentBlue,
+          disabledBackgroundColor: _accentBlue.withValues(alpha: 0.5),
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
         ),
-      );
+        child: busy
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: Colors.white,
+                ),
+              )
+            : Text(
+                label,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15,
+                ),
+              ),
+      ),
+    );
+  }
+
+  // ─── Shared card wrapper ──────────────────────────────────────────────
+
+  Widget _card({required Widget child}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _cardBg,
+        border: Border.all(color: _cardBorder),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: child,
+    );
+  }
+}
+
+// ─── Tiny dot widget for release notes ─────────────────────────────────
+
+class _Dot extends StatelessWidget {
+  const _Dot();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 5,
+      height: 5,
+      decoration: const BoxDecoration(
+        color: _accentBlue,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+}
+
+// ─── Pulsating dots for checking animation ─────────────────────────────
+
+class _CheckingDots extends StatelessWidget {
+  const _CheckingDots({required this.controller});
+  final AnimationController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final val = controller.value;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(3, (i) {
+            final delay = i * 0.25;
+            final dotVal = ((val + delay) % 1.0);
+            final opacity = (0.25 + dotVal * 0.75).clamp(0.2, 1.0);
+            return Container(
+              margin: const EdgeInsets.symmetric(horizontal: 1.5),
+              width: 3.5,
+              height: 3.5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _accentBlue.withValues(alpha: opacity),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
 }

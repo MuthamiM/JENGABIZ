@@ -856,11 +856,25 @@ class _StockScreenState extends State<StockScreen> {
     );
   }
 
-  Widget _stockPhoto(StockItem item) => CachedStockImage(
-        imageUrl: item.imageUrl,
-        ownerId: JengaDB.instance.currentUser?.id ??
-            JengaDB.instance.inventoryOwnerId,
+  Widget _stockPhoto(StockItem item) {
+    if (item.imageUrl.trim().isEmpty) {
+      return StockSampleArtwork(
+        name: item.name,
+        category: item.category,
+        width: 64,
+        height: 64,
       );
+    }
+    return CachedStockImage(
+      imageUrl: item.imageUrl,
+      ownerId: JengaDB.instance.currentUser?.id ??
+          JengaDB.instance.inventoryOwnerId,
+      itemName: item.name,
+      category: item.category,
+      width: 64,
+      height: 64,
+    );
+  }
 
   Widget _stockAdjustButton(IconData icon, Color col, VoidCallback onTap,
       {required String tooltip}) {

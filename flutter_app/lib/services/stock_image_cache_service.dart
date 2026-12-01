@@ -10,7 +10,7 @@ class StockImageCacheService {
   StockImageCacheService._();
 
   static final instance = StockImageCacheService._();
-  static const int _maxMemoryEntries = 128;
+  static const int _maxMemoryEntries = 256;
   static const int _maxDiskImageBytes = 2 * 1024 * 1024;
 
   final LinkedHashMap<String, Uint8List> _memory =

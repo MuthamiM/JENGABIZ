@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'legal_documents.dart';
 import 'screens/auth_screen.dart';
 import 'screens/calculator_screen.dart';
+import 'screens/mpesa_transactions_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/stock_screen.dart';
 import 'screens/update_screen.dart';
@@ -22,10 +23,12 @@ import 'services/db_service.dart';
 import 'services/firebase_push_service.dart';
 import 'services/inventory_pdf_export_service.dart';
 import 'services/location_biometric_service.dart';
+import 'services/mpesa_sms_service.dart';
 import 'services/notification_center_service.dart';
 import 'services/profile_image_cache_service.dart';
 import 'services/security_camera_service.dart';
 import 'services/stock_notification_service.dart';
+import 'widgets/cached_stock_image.dart';
 
 const kBlue = Color(0xFF1E6BFF);
 const kPurple = kBlue;
@@ -82,6 +85,7 @@ enum AppScreen {
   stock,
   update,
   calculator,
+  mpesaTransactions,
 }
 
 class Root extends StatefulWidget {
@@ -215,6 +219,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
           JengaDB.instance.currentUser?.id,
     );
     unawaited(StockNotificationService.instance.initialize());
+    unawaited(MpesaSmsService.instance.init());
 
     final api = JengaApiService.instance;
     final hasPersistedSession =
@@ -499,6 +504,10 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
         );
       case AppScreen.calculator:
         return CalculatorScreen(
+          onBack: () => go(AppScreen.home),
+        );
+      case AppScreen.mpesaTransactions:
+        return MpesaTransactionsScreen(
           onBack: () => go(AppScreen.home),
         );
     }
@@ -1224,13 +1233,6 @@ class HomeScreen extends StatelessWidget {
       kTintBlue,
       const Color(0xFFE8F1FF)
     ];
-    final icons = [
-      Icons.local_fire_department_rounded,
-      Icons.trending_up_rounded,
-      Icons.star_rounded,
-      Icons.shopping_basket_rounded,
-      Icons.inventory_2_outlined,
-    ];
 
     // Sparkline from recent category sales
     final sparkPts = <double>[];
@@ -1465,71 +1467,225 @@ class HomeScreen extends StatelessWidget {
               () => go(AppScreen.stock)),
         ]),
       ),
-      const SizedBox(height: 16),
-      // ---- Business Calculator Card ----
-      GestureDetector(
-        onTap: () => go(AppScreen.calculator),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF1E2A38), Color(0xFF2C3E50)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(18),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x1E1E2A38),
-                blurRadius: 16,
-                offset: Offset(0, 6),
+      const SizedBox(height: 12),
+      // ---- Quick Tools: Calculator & M-PESA Minimized Icon Chips ----
+      Row(
+        children: [
+          GestureDetector(
+            onTap: () => go(AppScreen.calculator),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE4E7F2)),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x0617162A),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
               ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: const Icon(Icons.calculate_rounded,
-                    color: Colors.white, size: 24),
-              ),
-              const SizedBox(width: 14),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Business Calculator',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEEF2F8),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(
+                      Icons.calculate_rounded,
+                      color: Color(0xFF1E2A38),
+                      size: 16,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Calculator',
+                        style: TextStyle(
+                          color: kInk,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    SizedBox(height: 3),
-                    Text(
-                      'Margin • KRA eTIMS • Loans • Break-Even',
-                      style: TextStyle(color: Colors.white70, fontSize: 11),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
+                      Text(
+                        'Tax • Margin',
+                        style: TextStyle(
+                          color: kMuted,
+                          fontSize: 9,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              const Icon(Icons.arrow_forward_ios_rounded,
-                  color: Colors.white70, size: 13),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: MpesaSmsService.instance.hasPermissionState,
+              builder: (context, hasPermission, _) {
+                return ValueListenableBuilder<List<MpesaTransaction>>(
+                  valueListenable: MpesaSmsService.instance.transactions,
+                  builder: (context, txs, _) {
+                    final todayTotal =
+                        MpesaSmsService.instance.todayReceivedTotal;
+                    final unrecorded =
+                        MpesaSmsService.instance.unrecordedCount;
+                    final subtitle = !hasPermission
+                        ? 'Allow app to access SMS'
+                        : todayTotal > 0
+                            ? 'KES ${todayTotal.toStringAsFixed(0)} today'
+                            : unrecorded > 0
+                                ? '$unrecorded unrecorded'
+                                : 'Auto-sync sales';
+
+                    return GestureDetector(
+                      onTap: () async {
+                        if (!hasPermission) {
+                          final granted = await MpesaSmsService.instance
+                              .requestPermission();
+                          if (!granted && context.mounted) {
+                            go(AppScreen.mpesaTransactions);
+                            return;
+                          }
+                        }
+                        go(AppScreen.mpesaTransactions);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: !hasPermission
+                                ? const Color(0xFFBCE6CD)
+                                : const Color(0xFFE4E7F2),
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x0617162A),
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          children: [
+                            Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE7F7EE),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(
+                                    Icons.account_balance_wallet_rounded,
+                                    color: Color(0xFF008945),
+                                    size: 16,
+                                  ),
+                                ),
+                                if (!hasPermission)
+                                  Positioned(
+                                    right: -2,
+                                    top: -2,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF59E0B),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                            color: Colors.white, width: 1.2),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Flexible(
+                                        child: Text(
+                                          'M-PESA',
+                                          style: TextStyle(
+                                            color: kInk,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      if (!hasPermission) ...[
+                                        const SizedBox(width: 4),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 4, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFEF3C7),
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                          ),
+                                          child: const Text(
+                                            'SMS',
+                                            style: TextStyle(
+                                              color: Color(0xFF92400E),
+                                              fontSize: 7.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  Text(
+                                    subtitle,
+                                    style: TextStyle(
+                                      color: !hasPermission
+                                          ? const Color(0xFFB45309)
+                                          : const Color(0xFF008945),
+                                      fontSize: 9.5,
+                                      fontWeight: !hasPermission
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
-      const SizedBox(height: 20),
+      const SizedBox(height: 18),
       // ---- Top Sellers / Latest Orders ----
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
         const Text('Top Sellers',
@@ -1558,13 +1714,27 @@ class HomeScreen extends StatelessWidget {
                 color: tints[i % tints.length],
                 borderRadius: BorderRadius.circular(18)),
             child: Row(children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: const BoxDecoration(
-                    color: Colors.white, shape: BoxShape.circle),
-                child: Icon(icons[i % icons.length],
-                    color: const Color(0xFF373448), size: 28),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: topItems[i].imageUrl.trim().isEmpty
+                      ? StockSampleArtwork(
+                          name: topItems[i].name,
+                          category: topItems[i].category,
+                          width: 52,
+                          height: 52,
+                        )
+                      : CachedStockImage(
+                          imageUrl: topItems[i].imageUrl,
+                          ownerId: user?.id ?? JengaDB.instance.inventoryOwnerId,
+                          itemName: topItems[i].name,
+                          category: topItems[i].category,
+                          width: 52,
+                          height: 52,
+                        ),
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -2114,12 +2284,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final prefs = <String, bool>{
     'Biometric login': true,
     'Push notifications': true,
+    'M-PESA SMS sync': true,
     'Weekly email report': true,
   };
 
   static const _preferenceKeys = {
     'Biometric login': 'jengabiz_pref_biometric_login',
     'Push notifications': StockNotificationService.preferenceKey,
+    'M-PESA SMS sync': 'jengabiz_pref_mpesa_sms_sync',
     'Weekly email report': 'jengabiz_pref_weekly_email_report',
   };
 
@@ -2127,6 +2299,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     'Biometric login': 'Face ID or fingerprint unlock',
     'Push notifications':
         'Low stock, sold out and 50% sold alerts on this phone',
+    'M-PESA SMS sync':
+        'Auto-record business sales from M-PESA receipts',
     'Weekly email report': 'Summary every Monday',
   };
 

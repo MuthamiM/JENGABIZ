@@ -150,6 +150,11 @@ td small { display: block; max-width: 240px; margin-top: 4px; overflow: hidden; 
 #login-form label { margin: 0 0 7px; color: #4d4b60; font-size: 10px; font-weight: 650; }
 #login-form input { height: 43px; margin-bottom: 16px; padding: 0 12px; border: 1px solid #e0dfeb; border-radius: 8px; outline: 0; color: var(--ink); background: white; font-size: 12px; }
 #login-form input:focus { border-color: #81aaff; box-shadow: 0 0 0 3px #eaf1ff; }
+.password-input-wrap { position: relative; display: flex; align-items: center; margin-bottom: 16px; }
+.password-input-wrap input { width: 100%; margin-bottom: 0 !important; padding-right: 42px !important; }
+.password-toggle-btn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; color: #7d7a90; background: transparent; cursor: pointer; transition: color .15s, background-color .15s; }
+.password-toggle-btn:hover { color: var(--ink); background: #f1f0f6; }
+.password-toggle-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .primary-button { display: flex; min-height: 44px; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 9px; color: white; background: var(--blue); cursor: pointer; font-size: 12px; font-weight: 700; transition: background .16s, transform .16s; }
 .primary-button:hover { transform: translateY(-1px); background: var(--blue-dark); }
 .primary-button:disabled { cursor: wait; opacity: .68; }
