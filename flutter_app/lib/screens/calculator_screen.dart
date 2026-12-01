@@ -6,9 +6,6 @@ const Color _kInk = Color(0xFF17162A);
 const Color _kBg = Color(0xFFF8F8FF);
 const Color _kMuted = Color(0xFF777487);
 const Color _kTintPurple = Color(0xFFE8F1FF);
-const Color _kTintMint = Color(0xFFE1F6F4);
-const Color _kTintPeach = Color(0xFFFFF0DC);
-const Color _kTintBlue = Color(0xFFE2EFFB);
 
 class CalculatorScreen extends StatefulWidget {
   const CalculatorScreen({

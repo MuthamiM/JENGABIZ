@@ -362,7 +362,7 @@ void main() {
       );
     }
 
-    expect(find.text('Update JengaBiz'), findsNothing);
+    expect(find.text('Update available'), findsNothing);
 
     await tester.tap(find.text('Sign In').first);
     await tester.pumpAndSettle();
@@ -379,7 +379,7 @@ void main() {
     await tester.tap(find.text('Sign In').last);
 
     for (var i = 0;
-        i < 80 && find.text('Update JengaBiz').evaluate().isEmpty;
+        i < 80 && find.text('Update available').evaluate().isEmpty;
         i++) {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.runAsync(
@@ -387,7 +387,8 @@ void main() {
       );
     }
 
-    expect(find.text('Update JengaBiz'), findsOneWidget);
+    expect(find.text('Update available'), findsOneWidget);
+    expect(find.text('App Updates'), findsOneWidget);
     expect(find.text('Not now'), findsOneWidget);
 
     await tester.ensureVisible(find.text('Not now'));

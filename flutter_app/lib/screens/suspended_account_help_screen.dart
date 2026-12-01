@@ -29,6 +29,7 @@ class _SuspendedAccountHelpScreenState
   final _passwordController = TextEditingController();
   final _reasonController = TextEditingController();
   bool _sending = false;
+  bool _obscurePassword = true;
   String? _error;
   String? _ticketId;
 
@@ -191,12 +192,23 @@ class _SuspendedAccountHelpScreenState
         const SizedBox(height: 12),
         TextField(
           controller: _passwordController,
-          obscureText: true,
+          obscureText: _obscurePassword,
           autofillHints: const [AutofillHints.password],
           decoration: InputDecoration(
             labelText: 'Current account password',
             filled: true,
             fillColor: Colors.white,
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscurePassword
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                color: const Color(0xFF7D7A90),
+              ),
+              tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+              onPressed: () =>
+                  setState(() => _obscurePassword = !_obscurePassword),
+            ),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),

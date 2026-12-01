@@ -1,11 +1,12 @@
 {
-  "version_name": "1.1.21",
-  "version_code": 32,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.21/JengaBiz-1.1.21.apk",
-  "sha256": "562d5ad90c6c20f8562c310cb5da889a5f970765cabddfb8545e1e898b3ed6b9",
+  "version_name": "1.1.29",
+  "version_code": 40,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.29/JengaBiz-1.1.29.apk",
+  "sha256": "75958e8233df4a74955e9788083915129b7abb28ff0ee85034889a3f6a7124b5",
   "release_notes": [
-    "Enhanced stock images with instant offline local storage loading and TeleDrive synchronization.",
-    "Cleaned up sign-in screen and legal document links.",
-    "Performance improvements for inventory management."
+    "Added designed sample product artwork so every stock item displays a crisp card visual even before a photo is uploaded.",
+    "Minimized Calculator and M-PESA into compact Home action chips with live SMS permission status ('Allow app to access SMS').",
+    "Added a password show/hide eye toggle on sign-in, sign-up, and suspended-account screens.",
+    "Redesigned the App Updates screen, improved TeleDrive stock image loading, and removed the Profile storage option."
   ]
 }

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart'
     show MethodChannel, MissingPluginException, PlatformException, rootBundle;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
@@ -139,6 +140,8 @@ class JengaDB {
       MethodChannel('com.dukaledger.duka_ledger/widget');
   JengaDB._();
 
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  final Map<String, Map<String, String>> _fallbackLocalAuth = {};
   List<StockItem> items = [];
   List<JengaUser> users = [];
   JengaUser? currentUser;
@@ -167,7 +170,19 @@ class JengaDB {
       final usersJson = prefs.getString('jengabiz_users');
       if (usersJson != null) {
         final List list = jsonDecode(usersJson);
-        users = list.map((e) => JengaUser.fromJson(e)).toList();
+        final rawUsers = list.map((e) => JengaUser.fromJson(e)).toList();
+        final migrated = rawUsers.any(
+          (u) => u.passwordSalt != null || u.passwordHash != null,
+        );
+        users = await Future.wait(
+          rawUsers.map(_hydrateLocalPasswordCredential),
+        );
+        if (migrated) {
+          await prefs.setString(
+            'jengabiz_users',
+            jsonEncode(users.map(_publicUserJson).toList()),
+          );
+        }
       }
 
       if (users.isNotEmpty) {
@@ -611,6 +626,7 @@ class JengaDB {
           items = remoteItems.map(StockItem.fromJson).toList();
           inventoryOwnerId = currentUser!.id;
           await _persistItemsLocally();
+          prefetchStockImages();
           await prefs.setBool(syncKey, false);
           hasUnsyncedStock.value = false;
           inventoryRevision.value++;
@@ -671,7 +687,7 @@ class JengaDB {
 
     unawaited(() async {
       try {
-        const concurrency = 3;
+        const concurrency = 6;
         var nextIndex = 0;
         Future<void> worker() async {
           while (nextIndex < snapshot.length) {
@@ -681,14 +697,6 @@ class JengaDB {
             if (cacheKey == null) continue;
             if (StockImageCacheService.instance.peekMemory(owner, cacheKey) !=
                 null) {
-              continue;
-            }
-            if (item.imageUrl.startsWith('stock-image:') &&
-                api.authToken == null) {
-              // Offline-only local storage check when no session token exists.
-              await StockImageCacheService.instance
-                  .getImage(owner, cacheKey)
-                  .catchError((_) => null);
               continue;
             }
             await StockImageCacheService.instance
@@ -783,13 +791,14 @@ class JengaDB {
     );
 
     users.add(newUser);
+    await _saveLocalPasswordCredential(newUser);
     await _activateLocalUser(newUser);
 
     await prefs.setString(
-        'jengabiz_users', jsonEncode(users.map((u) => u.toJson()).toList()));
+        'jengabiz_users', jsonEncode(users.map(_publicUserJson).toList()));
     await prefs.setString('current_user_id', newUser.id);
     await JengaCacheService.instance
-        .set('user:${newUser.id}', newUser.toJson());
+        .set('user:${newUser.id}', _publicUserJson(newUser));
 
     return newUser;
   }
@@ -840,6 +849,7 @@ class JengaDB {
     );
     users.removeWhere((saved) => saved.email.toLowerCase() == email);
     users.add(user);
+    await _saveLocalPasswordCredential(user);
     currentUser = user;
     if (existingLocalStock != null) {
       items = existingLocalStock;
@@ -850,7 +860,7 @@ class JengaDB {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'jengabiz_users',
-      jsonEncode(users.map((saved) => saved.toJson()).toList()),
+      jsonEncode(users.map(_publicUserJson).toList()),
     );
     await prefs.setString('current_user_id', user.id);
     await _persistItemsLocally();
@@ -919,12 +929,87 @@ class JengaDB {
       passwordSalt: salt,
       passwordHash: await hashPassword(password, salt),
     );
+    await _saveLocalPasswordCredential(users[index]);
     await _activateLocalUser(users[index]);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-        'jengabiz_users', jsonEncode(users.map((u) => u.toJson()).toList()));
+        'jengabiz_users', jsonEncode(users.map(_publicUserJson).toList()));
     await prefs.setString('current_user_id', currentUser!.id);
     return true;
+  }
+
+  String _localAuthKey(String email) =>
+      'jengabiz_local_auth_${email.trim().toLowerCase()}';
+
+  Map<String, dynamic> _publicUserJson(JengaUser user) {
+    final map = user.toJson();
+    map.remove('passwordSalt');
+    map.remove('passwordHash');
+    return map;
+  }
+
+  Future<void> _saveLocalPasswordCredential(JengaUser user) async {
+    if (user.passwordSalt == null || user.passwordHash == null) return;
+    final key = _localAuthKey(user.email);
+    final payload = jsonEncode({
+      'salt': user.passwordSalt,
+      'hash': user.passwordHash,
+    });
+    _fallbackLocalAuth[key] = {
+      'salt': user.passwordSalt!,
+      'hash': user.passwordHash!,
+    };
+    try {
+      await _secureStorage.write(key: key, value: payload);
+    } on MissingPluginException {
+      // Headless unit tests keep credentials in the in-memory fallback.
+    } on PlatformException {
+      // Keep the in-memory fallback if secure storage is temporarily locked.
+    }
+  }
+
+  Future<JengaUser> _hydrateLocalPasswordCredential(JengaUser user) async {
+    if (user.passwordSalt != null && user.passwordHash != null) {
+      await _saveLocalPasswordCredential(user);
+      return user;
+    }
+    final key = _localAuthKey(user.email);
+    String? raw;
+    try {
+      raw = await _secureStorage.read(key: key);
+    } on MissingPluginException {
+      raw = null;
+    } on PlatformException {
+      raw = null;
+    }
+    String? salt;
+    String? hash;
+    if (raw != null) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          salt = decoded['salt'] as String?;
+          hash = decoded['hash'] as String?;
+        }
+      } catch (_) {}
+    } else if (_fallbackLocalAuth.containsKey(key)) {
+      salt = _fallbackLocalAuth[key]!['salt'];
+      hash = _fallbackLocalAuth[key]!['hash'];
+    }
+    if (salt == null || hash == null) return user;
+    return JengaUser(
+      id: user.id,
+      name: user.name,
+      shopName: user.shopName,
+      phone: user.phone,
+      email: user.email,
+      country: user.country,
+      county: user.county,
+      referralCode: user.referralCode,
+      createdAt: user.createdAt,
+      passwordSalt: salt,
+      passwordHash: hash,
+    );
   }
 
   bool _constantTimeEquals(String a, String b) {

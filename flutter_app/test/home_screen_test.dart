@@ -527,4 +527,43 @@ void main() {
     expect(find.text('S'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'home screen renders minimized calculator and mpesa icons plus sample stock artwork',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final db = JengaDB.instance;
+    db.currentUser = null;
+    db.items = [
+      StockItem(
+        id: 'sample-item-home',
+        name: 'HP EliteBook Charger',
+        category: 'Electronics',
+        price: 3500,
+        costPrice: 2500,
+        stockRemaining: 5,
+        unitsSold: 12,
+        sku: 'HP-65W',
+        imageUrl: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeScreen(go: (_) {}, unread: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Calculator'), findsOneWidget);
+    expect(find.text('M-PESA'), findsOneWidget);
+    expect(find.text('Allow app to access SMS'), findsOneWidget);
+    expect(find.text('SAMPLE'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

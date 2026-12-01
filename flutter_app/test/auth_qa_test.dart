@@ -260,4 +260,38 @@ void main() {
     expect(find.text('0748329410'), findsNothing);
     expect(find.text('0712742991'), findsNothing);
   });
+
+  testWidgets('password visibility toggle switches obscureText on auth screen',
+      (tester) async {
+    JengaDB.instance.users = [
+      JengaUser(
+        id: 'toggle-user',
+        name: 'Toggle User',
+        shopName: 'Toggle Shop',
+        phone: '+254700000000',
+        email: 'toggle@example.com',
+        createdAt: DateTime.now().toIso8601String(),
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(home: AuthScreen(onSuccess: () {}, onBack: () {})),
+    );
+    await tester.pumpAndSettle();
+
+    final toggleBtn = find.byTooltip('Show password');
+    expect(toggleBtn, findsOneWidget);
+
+    TextField passwordField() => tester.widgetList<TextField>(find.byType(TextField)).last;
+    expect(passwordField().obscureText, isTrue);
+
+    await tester.tap(toggleBtn);
+    await tester.pumpAndSettle();
+    expect(passwordField().obscureText, isFalse);
+    expect(find.byTooltip('Hide password'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Hide password'));
+    await tester.pumpAndSettle();
+    expect(passwordField().obscureText, isTrue);
+  });
 }

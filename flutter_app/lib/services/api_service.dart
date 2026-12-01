@@ -45,7 +45,9 @@ class JengaProfileImageFetchResult {
 class JengaApiService {
   static final JengaApiService instance = JengaApiService._();
   JengaApiService._()
-      : _client = HttpClient()..connectionTimeout = const Duration(seconds: 4),
+      : _client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 15)
+          ..maxConnectionsPerHost = 32,
         _postJsonOverride = null,
         _requestJsonOverride = null,
         _secureStorage = const FlutterSecureStorage();
@@ -427,6 +429,14 @@ class JengaApiService {
     return response?.succeeded == true;
   }
 
+  Future<Map<String, dynamic>?> fetchStorageUsage() async {
+    final response = await _requestJson('GET', '/email-auth/storage');
+    if (response?.succeeded != true || response?.data['storage'] is! Map) {
+      return null;
+    }
+    return Map<String, dynamic>.from(response!.data['storage'] as Map);
+  }
+
   Future<String?> uploadStockImage({
     required String itemId,
     required String mimeType,
@@ -500,9 +510,6 @@ class JengaApiService {
     } on SocketException {
       _markOffline();
       return null;
-    } on TimeoutException {
-      _markOffline();
-      return null;
     } catch (_) {
       return null;
     }
@@ -556,12 +563,6 @@ class JengaApiService {
         return all;
       }).timeout(timeout);
       return bytes.isEmpty ? null : Uint8List.fromList(bytes);
-    } on SocketException {
-      _markOffline();
-      return null;
-    } on TimeoutException {
-      _markOffline();
-      return null;
     } catch (_) {
       return null;
     }

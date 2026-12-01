@@ -160,7 +160,7 @@ void main() {
   });
 
   testWidgets(
-      'CachedStockImage shows placeholder instead of infinite shimmer when uncached offline',
+      'CachedStockImage shows StockSampleArtwork instead of infinite shimmer when uncached offline',
       (tester) async {
     JengaApiService.instance.isOnline.value = false;
 
@@ -170,6 +170,8 @@ void main() {
           body: CachedStockImage(
             imageUrl: 'stock-image:missing_offline_item',
             ownerId: 'usr_offline',
+            itemName: 'Wireless Mouse',
+            category: 'Accessories',
           ),
         ),
       ),
@@ -182,6 +184,38 @@ void main() {
     }
 
     expect(find.byType(ShimmerBox), findsNothing);
-    expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+    expect(find.byType(StockSampleArtwork), findsOneWidget);
+    expect(find.text('SAMPLE'), findsOneWidget);
+    expect(find.byIcon(Icons.mouse_rounded), findsOneWidget);
+  });
+
+  testWidgets('StockSampleArtwork adapts visual icon to empty-image stock items',
+      (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              StockSampleArtwork(
+                name: 'Salit Vegetable Cooking Oil 1L',
+                category: 'Cooking & Oil',
+                width: 64,
+                height: 64,
+              ),
+              StockSampleArtwork(
+                name: 'Dual-band Wi-Fi Router',
+                category: 'Networking',
+                width: 64,
+                height: 64,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(StockSampleArtwork), findsNWidgets(2));
+    expect(find.byIcon(Icons.water_drop_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.router_rounded), findsOneWidget);
   });
 }

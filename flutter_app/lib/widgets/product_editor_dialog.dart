@@ -175,8 +175,15 @@ class _ProductEditorDialogState extends State<ProductEditorDialog> {
       );
 
   Widget _imagePreview() {
-    const placeholder =
-        Icon(Icons.inventory_2_outlined, color: Color(0xFF1E6BFF));
+    Widget samplePreview() => ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _name,
+          builder: (_, value, __) => StockSampleArtwork(
+            name: value.text,
+            category: _category,
+            width: 64,
+            height: 64,
+          ),
+        );
     final url = _imageUrl;
     if (url.startsWith('data:image/')) {
       final comma = url.indexOf(',');
@@ -185,10 +192,10 @@ class _ProductEditorDialogState extends State<ProductEditorDialog> {
           return Image.memory(
             base64Decode(url.substring(comma + 1)),
             fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => placeholder,
+            errorBuilder: (_, __, ___) => samplePreview(),
           );
         } catch (_) {
-          return placeholder;
+          return samplePreview();
         }
       }
     } else if (url.startsWith('stock-image:') ||
@@ -198,11 +205,13 @@ class _ProductEditorDialogState extends State<ProductEditorDialog> {
         imageUrl: url,
         ownerId: JengaDB.instance.currentUser?.id ??
             JengaDB.instance.inventoryOwnerId,
+        itemName: _name.text,
+        category: _category,
         width: 64,
         height: 64,
       );
     }
-    return placeholder;
+    return samplePreview();
   }
 
   Widget _field(

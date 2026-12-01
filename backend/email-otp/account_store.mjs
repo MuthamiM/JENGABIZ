@@ -29,7 +29,7 @@ const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_ITEMS = 5000;
 const DUMMY_SALT = Buffer.alloc(16, 0x5a);
 const DUMMY_HASH = scryptSync('not-a-real-password', DUMMY_SALT, 64);
-const MAX_STOCK_IMAGE_STORAGE_BYTES = 32 * 1024 * 1024;
+const MAX_STOCK_IMAGE_STORAGE_BYTES = Math.floor(5.1 * 1024 * 1024 * 1024); // 5.1 GB per user (5,476,083,302 bytes)
 const MAX_PROFILE_IMAGE_BYTES = 1024 * 1024;
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const IMAGE_EXTENSIONS = {
@@ -1791,6 +1791,26 @@ export function createAccountStore(db, {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
 
+  function getStorageUsage(accountId) {
+    const stockImageBytes = db.prepare(`
+      SELECT COALESCE(SUM(length(image_data)), 0) AS bytes, COUNT(*) AS count
+      FROM stock_images WHERE account_id = ?
+    `).get(accountId);
+    const profileImageBytes = db.prepare(`
+      SELECT COALESCE(SUM(length(image_data)), 0) AS bytes, COUNT(*) AS count
+      FROM account_profile_images WHERE account_id = ?
+    `).get(accountId);
+    const usedBytes = Number(stockImageBytes?.bytes || 0) + Number(profileImageBytes?.bytes || 0);
+    return {
+      usedBytes,
+      totalBytes: MAX_STOCK_IMAGE_STORAGE_BYTES,
+      limitGb: 5.1,
+      percentUsed: Math.min(100, Math.round((usedBytes / MAX_STOCK_IMAGE_STORAGE_BYTES) * 10000) / 100),
+      isFull: usedBytes >= MAX_STOCK_IMAGE_STORAGE_BYTES,
+      stockImageCount: Number(stockImageBytes?.count || 0),
+    };
+  }
+
   syncStockImagesToTeleDrive();
 
   return {
@@ -1818,6 +1838,7 @@ export function createAccountStore(db, {
     replaceStock,
     saveStockImage,
     getStockImage,
+    getStorageUsage,
     saveProfileImage,
     getProfileImage,
     listProfileImageCollection,

@@ -93,7 +93,12 @@
           <label for="email">Email address</label>
           <input id="email" name="email" type="email" autocomplete="username" required maxlength="254" value="info@mftechnologies.org" />
           <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="1024" placeholder="Your JengaBiz password" />
+          <div class="password-input-wrap">
+            <input id="password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="1024" placeholder="Your JengaBiz password" />
+            <button type="button" class="password-toggle-btn" id="toggle-password" aria-label="Show password" title="Show password">
+              <svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
           <p class="auth-error" id="auth-error" role="alert" hidden></p>
           <button class="primary-button auth-submit" id="login-button" type="submit">Sign in securely <span aria-hidden="true">→</span></button>
         </form>

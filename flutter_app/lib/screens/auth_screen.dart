@@ -45,6 +45,8 @@ class _AuthScreenState extends State<AuthScreen> {
   final _otpCtrl = TextEditingController();
 
   bool _loading = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirmPassword = true;
   bool _canUseBiometrics = false;
   bool _accountSuspended = false;
   String? _detectedReferralCounty;
@@ -993,8 +995,21 @@ class _AuthScreenState extends State<AuthScreen> {
                     controller: _passwordCtrl,
                     icon: Icons.lock_outline_rounded,
                     hint: 'At least 8 characters',
-                    obscure: true,
+                    obscure: _obscurePassword,
                     keyboard: TextInputType.visiblePassword,
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscurePassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 20,
+                        color: const Color(0xFF7D7A90),
+                      ),
+                      tooltip:
+                          _obscurePassword ? 'Show password' : 'Hide password',
+                      onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword),
+                    ),
                   ),
                   if (resetPasswordStage) ...[
                     const SizedBox(height: 14),
@@ -1003,8 +1018,22 @@ class _AuthScreenState extends State<AuthScreen> {
                       controller: _confirmPasswordCtrl,
                       icon: Icons.lock_outline_rounded,
                       hint: 'Enter the new password again',
-                      obscure: true,
+                      obscure: _obscureConfirmPassword,
                       keyboard: TextInputType.visiblePassword,
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureConfirmPassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 20,
+                          color: const Color(0xFF7D7A90),
+                        ),
+                        tooltip: _obscureConfirmPassword
+                            ? 'Show password'
+                            : 'Hide password',
+                        onPressed: () => setState(() =>
+                            _obscureConfirmPassword = !_obscureConfirmPassword),
+                      ),
                     ),
                   ],
                 ],
@@ -1193,6 +1222,7 @@ class _AuthScreenState extends State<AuthScreen> {
     bool obscure = false,
     TextInputType keyboard = TextInputType.text,
     ValueChanged<String>? onChanged,
+    Widget? suffixIcon,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1227,6 +1257,7 @@ class _AuthScreenState extends State<AuthScreen> {
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             decoration: InputDecoration(
               prefixIcon: Icon(icon, size: 20, color: const Color(0xFF1E6BFF)),
+              suffixIcon: suffixIcon,
               hintText: hint,
               hintStyle:
                   const TextStyle(color: Color(0xFFB0ADC0), fontSize: 13),
