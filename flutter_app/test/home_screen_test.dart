@@ -564,6 +564,47 @@ void main() {
     expect(find.text('M-PESA'), findsOneWidget);
     expect(find.text('Allow app to access SMS'), findsOneWidget);
     expect(find.text('SAMPLE'), findsOneWidget);
+    final mpesaBox = tester.getRect(
+      find.ancestor(
+        of: find.text('M-PESA'),
+        matching: find.byType(GestureDetector),
+      ).first,
+    );
+    expect(mpesaBox.width, lessThan(200));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('profile screen omits M-PESA SMS sync preference',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final db = JengaDB.instance;
+    db.currentUser = JengaUser(
+      id: 'qa-profile-prefs',
+      name: 'QA User',
+      shopName: 'QA Shop',
+      phone: '',
+      email: 'prefs@example.com',
+      createdAt: DateTime.now().toIso8601String(),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfileScreen(
+            go: (_) {},
+            unread: 0,
+            onLogout: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('M-PESA SMS sync'), findsNothing);
+    expect(find.text('Push notifications'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,12 +1,11 @@
 {
-  "version_name": "1.1.29",
-  "version_code": 40,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.29/JengaBiz-1.1.29.apk",
-  "sha256": "75958e8233df4a74955e9788083915129b7abb28ff0ee85034889a3f6a7124b5",
+  "version_name": "1.1.30",
+  "version_code": 41,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.30/JengaBiz-1.1.30.apk",
+  "sha256": "a6e470ece8c709da65d81d7bfe4b9f78edd69f06f3cff86cc73f089e9553f7f0",
   "release_notes": [
-    "Added designed sample product artwork so every stock item displays a crisp card visual even before a photo is uploaded.",
-    "Minimized Calculator and M-PESA into compact Home action chips with live SMS permission status ('Allow app to access SMS').",
-    "Added a password show/hide eye toggle on sign-in, sign-up, and suspended-account screens.",
-    "Redesigned the App Updates screen, improved TeleDrive stock image loading, and removed the Profile storage option."
+    "Minimized the Home M-PESA chip to match the compact Calculator button while keeping SMS permission status visible.",
+    "Removed the M-PESA SMS sync preference toggle from Profile for a cleaner settings list.",
+    "Added designed sample product artwork, password visibility toggles, and the redesigned App Updates screen."
   ]
 }
