@@ -1474,10 +1474,10 @@ class HomeScreen extends StatelessWidget {
           GestureDetector(
             onTap: () => go(AppScreen.calculator),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: const Color(0xFFE4E7F2)),
                 boxShadow: const [
                   BoxShadow(
@@ -1491,19 +1491,19 @@ class HomeScreen extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 28,
-                    height: 28,
+                    width: 24,
+                    height: 24,
                     decoration: BoxDecoration(
                       color: const Color(0xFFEEF2F8),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(7),
                     ),
                     child: const Icon(
                       Icons.calculate_rounded,
                       color: Color(0xFF1E2A38),
-                      size: 16,
+                      size: 14,
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 7),
                   const Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -1512,7 +1512,7 @@ class HomeScreen extends StatelessWidget {
                         'Calculator',
                         style: TextStyle(
                           color: kInk,
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1520,7 +1520,7 @@ class HomeScreen extends StatelessWidget {
                         'Tax • Margin',
                         style: TextStyle(
                           color: kMuted,
-                          fontSize: 9,
+                          fontSize: 8.5,
                         ),
                       ),
                     ],
@@ -1530,7 +1530,7 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Expanded(
+          Flexible(
             child: ValueListenableBuilder<bool>(
               valueListenable: MpesaSmsService.instance.hasPermissionState,
               builder: (context, hasPermission, _) {
@@ -1544,10 +1544,10 @@ class HomeScreen extends StatelessWidget {
                     final subtitle = !hasPermission
                         ? 'Allow app to access SMS'
                         : todayTotal > 0
-                            ? 'KES ${todayTotal.toStringAsFixed(0)} today'
+                            ? 'KES ${todayTotal.toStringAsFixed(0)}'
                             : unrecorded > 0
-                                ? '$unrecorded unrecorded'
-                                : 'Auto-sync sales';
+                                ? '$unrecorded new'
+                                : 'SMS sync';
 
                     return GestureDetector(
                       onTap: () async {
@@ -1563,10 +1563,10 @@ class HomeScreen extends StatelessWidget {
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 7),
+                            horizontal: 9, vertical: 6),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: !hasPermission
                                 ? const Color(0xFFBCE6CD)
@@ -1581,21 +1581,22 @@ class HomeScreen extends StatelessWidget {
                           ],
                         ),
                         child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Stack(
                               clipBehavior: Clip.none,
                               children: [
                                 Container(
-                                  width: 28,
-                                  height: 28,
+                                  width: 24,
+                                  height: 24,
                                   decoration: BoxDecoration(
                                     color: const Color(0xFFE7F7EE),
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(7),
                                   ),
                                   child: const Icon(
                                     Icons.account_balance_wallet_rounded,
                                     color: Color(0xFF008945),
-                                    size: 16,
+                                    size: 14,
                                   ),
                                 ),
                                 if (!hasPermission)
@@ -1603,8 +1604,8 @@ class HomeScreen extends StatelessWidget {
                                     right: -2,
                                     top: -2,
                                     child: Container(
-                                      width: 8,
-                                      height: 8,
+                                      width: 7,
+                                      height: 7,
                                       decoration: BoxDecoration(
                                         color: const Color(0xFFF59E0B),
                                         shape: BoxShape.circle,
@@ -1615,47 +1616,21 @@ class HomeScreen extends StatelessWidget {
                                   ),
                               ],
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
+                            const SizedBox(width: 7),
+                            Flexible(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Row(
-                                    children: [
-                                      const Flexible(
-                                        child: Text(
-                                          'M-PESA',
-                                          style: TextStyle(
-                                            color: kInk,
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      if (!hasPermission) ...[
-                                        const SizedBox(width: 4),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 4, vertical: 1),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFFEF3C7),
-                                            borderRadius:
-                                                BorderRadius.circular(4),
-                                          ),
-                                          child: const Text(
-                                            'SMS',
-                                            style: TextStyle(
-                                              color: Color(0xFF92400E),
-                                              fontSize: 7.5,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
+                                  const Text(
+                                    'M-PESA',
+                                    style: TextStyle(
+                                      color: kInk,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                   Text(
                                     subtitle,
@@ -1663,7 +1638,7 @@ class HomeScreen extends StatelessWidget {
                                       color: !hasPermission
                                           ? const Color(0xFFB45309)
                                           : const Color(0xFF008945),
-                                      fontSize: 9.5,
+                                      fontSize: 8.5,
                                       fontWeight: !hasPermission
                                           ? FontWeight.w700
                                           : FontWeight.w600,
@@ -2284,14 +2259,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final prefs = <String, bool>{
     'Biometric login': true,
     'Push notifications': true,
-    'M-PESA SMS sync': true,
     'Weekly email report': true,
   };
 
   static const _preferenceKeys = {
     'Biometric login': 'jengabiz_pref_biometric_login',
     'Push notifications': StockNotificationService.preferenceKey,
-    'M-PESA SMS sync': 'jengabiz_pref_mpesa_sms_sync',
     'Weekly email report': 'jengabiz_pref_weekly_email_report',
   };
 
@@ -2299,8 +2272,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     'Biometric login': 'Face ID or fingerprint unlock',
     'Push notifications':
         'Low stock, sold out and 50% sold alerts on this phone',
-    'M-PESA SMS sync':
-        'Auto-record business sales from M-PESA receipts',
     'Weekly email report': 'Summary every Monday',
   };
 
