@@ -2536,12 +2536,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
     'Biometric login': true,
     'Push notifications': true,
     'Weekly email report': true,
+    'Product updates & marketing': true,
   };
 
   static const _preferenceKeys = {
     'Biometric login': 'jengabiz_pref_biometric_login',
     'Push notifications': StockNotificationService.preferenceKey,
     'Weekly email report': 'jengabiz_pref_weekly_email_report',
+    'Product updates & marketing': 'jengabiz_pref_marketing_opt_in',
   };
 
   static const subs = {
@@ -2549,6 +2551,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     'Push notifications':
         'Low stock, sold out and 50% sold alerts on this phone',
     'Weekly email report': 'Summary every Monday',
+    'Product updates & marketing':
+        'Receive product updates, follow-up support, and future offers',
   };
 
   @override
@@ -3294,9 +3298,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       final stored = await SharedPreferences.getInstance();
       if (!mounted) return;
+      final accountMarketing = JengaDB.instance.currentUser?.marketingOptIn;
       setState(() {
         for (final entry in _preferenceKeys.entries) {
-          prefs[entry.key] = stored.getBool(entry.value) ?? true;
+          if (entry.key == 'Product updates & marketing' &&
+              !stored.containsKey(entry.value) &&
+              accountMarketing != null) {
+            prefs[entry.key] = accountMarketing;
+          } else {
+            prefs[entry.key] = stored.getBool(entry.value) ?? true;
+          }
         }
         _preferencesLoaded = true;
       });
@@ -3317,6 +3328,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
         await FirebasePushService.instance.requestPermission();
       } else if (label == 'Push notifications') {
         await FirebasePushService.instance.removeCurrentDevice();
+      } else if (label == 'Product updates & marketing') {
+        final user = JengaDB.instance.currentUser;
+        if (user != null) {
+          JengaDB.instance.currentUser = JengaUser(
+            id: user.id,
+            name: user.name,
+            shopName: user.shopName,
+            phone: user.phone,
+            email: user.email,
+            createdAt: user.createdAt,
+            country: user.country,
+            county: user.county,
+            referralCode: user.referralCode,
+            marketingOptIn: value,
+            cookiesAcceptedAt: user.cookiesAcceptedAt,
+            passwordSalt: user.passwordSalt,
+            passwordHash: user.passwordHash,
+          );
+        }
+        if (_api.authToken != null) {
+          unawaited(_api.updateAccountPreferences(marketingOptIn: value));
+        }
       }
     } catch (_) {
       if (!mounted) return;
@@ -3708,6 +3741,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 'Privacy Policy',
                 'What account and shop data is used',
                 () => showLegalDocument(context, jengaBizPrivacy),
+              ),
+              const Divider(height: 1, indent: 68, color: Color(0xFFF1F3F9)),
+              _legalRow(
+                Icons.cookie_outlined,
+                'Cookies & App Storage',
+                'On-device storage, cache, and usage preferences',
+                () => showLegalDocument(context, jengaBizCookies),
               ),
             ],
           ),

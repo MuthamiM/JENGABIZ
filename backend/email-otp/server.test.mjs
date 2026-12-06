@@ -1402,3 +1402,105 @@ test('admin overview filters accounts, stock, referrals, and chart buckets by da
   });
 });
 
+test('marketing preference syncs, and admin dashboard receives full phones and referral follow-up details', async () => {
+  const adminSalt = randomBytes(16).toString('hex');
+  const adminPassword = 'admin-password-1234';
+  const adminHash = scryptSync(adminPassword, Buffer.from(adminSalt, 'hex'), 64, {
+    N: 16384, r: 8, p: 1,
+  }).toString('hex');
+  await withService({
+    apiKey: 'test-key',
+    fromEmail: 'verify@example.com',
+    hashSecret: 'test-hash-secret',
+    adminEmail: 'admin@mftechnologies.org',
+    adminPasswordSalt: adminSalt,
+    adminPasswordHash: adminHash,
+    makeOtp: () => '334455',
+    sendEmail: async () => {},
+  }, async (baseUrl) => {
+    const registerUser = async ({ email, name, shopName, phone, county = '', referralCode = '', marketingOptIn = true }) => {
+      await post(baseUrl, '/email-auth/request-otp', { email });
+      const verify = await post(baseUrl, '/email-auth/verify-otp', { email, otp: '334455' });
+      return post(baseUrl, '/email-auth/register', {
+        email,
+        verificationToken: verify.body.verificationToken,
+        name,
+        shopName,
+        phone,
+        county,
+        referralCode,
+        marketingOptIn,
+        cookiesAccepted: true,
+        password: 'password123',
+        items: [],
+      });
+    };
+
+    const inviter = await registerUser({
+      email: 'inviter@example.com',
+      name: 'Grace Inviter',
+      shopName: 'Grace Hardware',
+      phone: '+254712346332',
+      county: 'Nakuru',
+      marketingOptIn: false,
+    });
+    assert.equal(inviter.status, 201);
+    assert.equal(inviter.body.user.marketingOptIn, false);
+    assert.ok(inviter.body.user.cookiesAcceptedAt);
+
+    // Toggle marketing preference on via signed PUT /email-auth/profile/preferences
+    const updatedPref = await request(baseUrl, '/email-auth/profile/preferences', {
+      method: 'PUT',
+      token: inviter.body.sessionToken,
+      payload: { marketingOptIn: true },
+    });
+    assert.equal(updatedPref.status, 200);
+    assert.equal(updatedPref.body.user.marketingOptIn, true);
+
+    const referred = await registerUser({
+      email: 'referred@example.com',
+      name: 'Peter New',
+      shopName: 'Peter Store',
+      phone: '+254799880655',
+      county: 'Nairobi',
+      referralCode: inviter.body.user.referralCode,
+      marketingOptIn: true,
+    });
+    assert.equal(referred.status, 201);
+
+    const adminLogin = await post(baseUrl, '/email-auth/admin/login', {
+      email: 'admin@mftechnologies.org',
+      password: 'admin-password-1234',
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.body.sessionToken;
+
+    const usersResp = await request(baseUrl, '/email-auth/admin/users', { token: adminToken });
+    assert.equal(usersResp.status, 200);
+    const inviterRow = usersResp.body.items.find((u) => u.email === 'inviter@example.com');
+    const referredRow = usersResp.body.items.find((u) => u.email === 'referred@example.com');
+    assert.equal(inviterRow.phone, '+254712346332');
+    assert.equal(inviterRow.referralCount, 1);
+    assert.equal(inviterRow.referralPoints, 75);
+    assert.equal(inviterRow.marketingOptIn, true);
+    assert.equal(referredRow.phone, '+254799880655');
+    assert.equal(referredRow.referredBy?.shopName, 'Grace Hardware');
+
+    // Searching by partial phone digits finds matching customer
+    const phoneSearch = await request(baseUrl, '/email-auth/admin/users?q=6332', { token: adminToken });
+    assert.equal(phoneSearch.status, 200);
+    assert.equal(phoneSearch.body.items.length, 1);
+    assert.equal(phoneSearch.body.items[0].email, 'inviter@example.com');
+
+    const refResp = await request(baseUrl, '/email-auth/admin/referrals', { token: adminToken });
+    assert.equal(refResp.status, 200);
+    assert.equal(refResp.body.referrals.length, 1);
+    assert.equal(refResp.body.referrals[0].referrerPhone, '+254712346332');
+    assert.equal(refResp.body.referrals[0].referredPhone, '+254799880655');
+    assert.equal(refResp.body.referrals[0].referrerCounty, 'Nakuru');
+    assert.equal(refResp.body.referrals[0].referredCounty, 'Nairobi');
+    assert.equal(refResp.body.referrals[0].referrerCode, inviter.body.user.referralCode);
+  });
+});
+
+

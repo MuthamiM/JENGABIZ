@@ -451,6 +451,8 @@ class JengaApiService {
     bool migrate = false,
     String county = '',
     String referralCode = '',
+    bool marketingOptIn = true,
+    bool cookiesAccepted = true,
   }) =>
       _requestJson(
         'POST',
@@ -463,9 +465,20 @@ class JengaApiService {
           'phone': phone,
           'county': county.trim(),
           'referralCode': referralCode.trim().toUpperCase(),
+          'marketingOptIn': marketingOptIn,
+          'cookiesAccepted': cookiesAccepted,
           'password': password,
           'items': items,
         },
+      );
+
+  Future<JengaApiResponse?> updateAccountPreferences({
+    required bool marketingOptIn,
+  }) =>
+      _requestJson(
+        'PUT',
+        '/email-auth/profile/preferences',
+        payload: {'marketingOptIn': marketingOptIn},
       );
 
   Future<JengaApiResponse?> fetchReferralSummary() =>

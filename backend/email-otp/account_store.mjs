@@ -223,6 +223,12 @@ export function initializeAccountStore(
   if (!accountColumns.has('county_ciphertext')) {
     db.exec('ALTER TABLE accounts ADD COLUMN county_ciphertext TEXT');
   }
+  if (!accountColumns.has('marketing_opt_in')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN marketing_opt_in INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!accountColumns.has('cookies_accepted_at')) {
+    db.exec("ALTER TABLE accounts ADD COLUMN cookies_accepted_at TEXT NOT NULL DEFAULT ''");
+  }
 
   const sessionColumns = new Set(
     db.prepare('PRAGMA table_info(sessions)').all().map((column) => column.name),
@@ -496,6 +502,8 @@ function profile(row, decryptPhone, decryptText) {
     county: decryptedCounty ?? (row.county ?? ''),
     countyDetected: row.county_detected === 1,
     referralCode: row.referral_code ?? '',
+    marketingOptIn: row.marketing_opt_in !== 0,
+    cookiesAcceptedAt: row.cookies_accepted_at ?? '',
     createdAt: row.created_at,
   };
 }
@@ -958,6 +966,8 @@ export function createAccountStore(db, {
     phone,
     county = '',
     referralCode = '',
+    marketingOptIn = true,
+    cookiesAccepted = true,
     password,
     items = [],
   }) {
@@ -986,12 +996,15 @@ export function createAccountStore(db, {
       const createdAt = new Date(now()).toISOString();
       const salt = randomBytes(16);
       const safeCounty = normalizedCounty ?? '';
+      const optInInt = marketingOptIn === false ? 0 : 1;
+      const cookiesAcceptedAt = cookiesAccepted === false ? '' : createdAt;
       db.prepare(`
         INSERT INTO accounts
           (id, email, name, shop_name, phone, phone_ciphertext, phone_hash,
            name_ciphertext, shop_name_ciphertext, county_ciphertext,
-           country, county, county_detected, referral_code, password_salt, password_hash, created_at)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+           country, county, county_detected, referral_code,
+           marketing_opt_in, cookies_accepted_at, password_salt, password_hash, created_at)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         email,
@@ -1005,6 +1018,8 @@ export function createAccountStore(db, {
         'KE',
         normalizedCounty && normalizedCode ? 1 : 0,
         generateReferralCode(db),
+        optInInt,
+        cookiesAcceptedAt,
         salt.toString('hex'),
         passwordDigest(password, salt),
         createdAt,
@@ -1037,10 +1052,26 @@ export function createAccountStore(db, {
           country: 'KE',
           county: safeCounty,
           referralCode: db.prepare('SELECT referral_code FROM accounts WHERE id = ?').get(id).referral_code,
+          marketingOptIn: optInInt === 1,
+          cookiesAcceptedAt,
           createdAt,
         },
       };
     });
+  }
+
+  function updateAccountPreferences(accountId, { marketingOptIn } = {}) {
+    const account = db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId);
+    if (!account) return null;
+    if (typeof marketingOptIn === 'boolean') {
+      db.prepare('UPDATE accounts SET marketing_opt_in = ? WHERE id = ?')
+        .run(marketingOptIn ? 1 : 0, accountId);
+    }
+    return profile(
+      db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId),
+      decryptPhone,
+      decryptText,
+    );
   }
 
   function updateReferralLocation(accountId, county) {
@@ -1256,13 +1287,46 @@ export function createAccountStore(db, {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
     const term = String(search).trim().slice(0, 120).toLowerCase();
+    const digitsTerm = term.replace(/\D+/g, '');
     const phoneHash = hashPhone(search);
     const statusFilter = ['active', 'suspended'].includes(status) ? status : null;
     const stockByAccount = accountStockMap();
+    const referredByMap = new Map();
+    for (const refRow of db.prepare(`
+      SELECT r.referred_account_id AS referredId, r.points AS points, r.created_at AS referredAt,
+        inv.id AS referrerId, inv.name AS referrerName, inv.shop_name AS referrerShop,
+        inv.name_ciphertext AS referrerNameCiphertext, inv.shop_name_ciphertext AS referrerShopCiphertext,
+        inv.email AS referrerEmail, inv.phone_ciphertext AS referrerPhoneCiphertext,
+        inv.phone AS referrerPhone, inv.referral_code AS referrerCode
+      FROM referral_rewards r
+      JOIN accounts inv ON inv.id = r.referrer_account_id
+    `).all()) {
+      const inv = decryptAccountRow({
+        id: refRow.referrerId,
+        name: refRow.referrerName,
+        name_ciphertext: refRow.referrerNameCiphertext,
+        shop_name: refRow.referrerShop,
+        shop_name_ciphertext: refRow.referrerShopCiphertext,
+        phone_ciphertext: refRow.referrerPhoneCiphertext,
+        phone: refRow.referrerPhone,
+      });
+      referredByMap.set(refRow.referredId, {
+        id: refRow.referrerId,
+        name: inv.name,
+        shopName: inv.shopName,
+        email: refRow.referrerEmail,
+        phone: inv.phone,
+        referralCode: refRow.referrerCode ?? '',
+        points: Number(refRow.points ?? 0),
+        referredAt: refRow.referredAt,
+      });
+    }
     const rows = db.prepare(`
       SELECT a.id, a.name, a.shop_name, a.email, a.phone_ciphertext, a.phone,
         a.phone_hash, a.name_ciphertext, a.shop_name_ciphertext, a.county_ciphertext,
-        a.country, a.county, a.created_at AS createdAt, a.status,
+        a.country, a.county, a.referral_code AS referralCode,
+        a.marketing_opt_in AS marketingOptIn, a.cookies_accepted_at AS cookiesAcceptedAt,
+        a.created_at AS createdAt, a.status,
         (SELECT COUNT(*) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralCount,
         (SELECT COALESCE(SUM(points), 0) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralPoints,
         (SELECT COUNT(*) FROM sessions ss WHERE ss.account_id = a.id) AS sessionCount,
@@ -1280,15 +1344,21 @@ export function createAccountStore(db, {
         unitsOnHand += item.stockRemaining;
         unitsSold += item.unitsSold;
       }
+      const referredBy = referredByMap.get(row.id) ?? null;
       return {
         id: row.id,
         name: account.name,
         shopName: account.shopName,
         email: row.email,
+        phone: account.phone,
         phoneMasked: digits ? `•••• ${digits.slice(-4)}` : '',
         phoneHash: row.phone_hash,
         country: row.country,
         county: account.county,
+        referralCode: row.referralCode ?? '',
+        referredBy,
+        marketingOptIn: row.marketingOptIn !== 0,
+        cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
         createdAt: row.createdAt,
         status: row.status,
         productCount: items.length,
@@ -1301,10 +1371,17 @@ export function createAccountStore(db, {
       };
     }).filter((entry) => {
       if (!term) return true;
+      const phoneDigits = normalizedPhone(entry.phone);
       return entry.name.toLowerCase().includes(term) ||
         entry.shopName.toLowerCase().includes(term) ||
         entry.email.toLowerCase().includes(term) ||
+        entry.phone.toLowerCase().includes(term) ||
+        (digitsTerm.length >= 3 && phoneDigits.includes(digitsTerm)) ||
         entry.county.toLowerCase().includes(term) ||
+        entry.referralCode.toLowerCase().includes(term) ||
+        (entry.referredBy?.shopName?.toLowerCase().includes(term) ?? false) ||
+        (entry.referredBy?.email?.toLowerCase().includes(term) ?? false) ||
+        (entry.referredBy?.referralCode?.toLowerCase().includes(term) ?? false) ||
         (phoneHash && entry.phoneHash === phoneHash);
     });
     const paged = rows.slice(safeOffset, safeOffset + safeLimit).map(({ phoneHash: _, ...rest }) => rest);
@@ -1316,7 +1393,8 @@ export function createAccountStore(db, {
       SELECT id, name, shop_name, email, phone_ciphertext, phone,
         phone_hash AS phoneHash, name_ciphertext, shop_name_ciphertext, county_ciphertext,
         country, county, county_detected AS countyDetected,
-        referral_code AS referralCode, created_at AS createdAt, status
+        referral_code AS referralCode, marketing_opt_in AS marketingOptIn,
+        cookies_accepted_at AS cookiesAcceptedAt, created_at AS createdAt, status
       FROM accounts WHERE id = ?
     `).get(accountId);
     if (!row) return null;
@@ -1332,6 +1410,8 @@ export function createAccountStore(db, {
       county: decrypted.county,
       countyDetected: row.countyDetected === 1,
       referralCode: row.referralCode,
+      marketingOptIn: row.marketingOptIn !== 0,
+      cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
       createdAt: row.createdAt,
       status: row.status,
     };
@@ -1346,6 +1426,9 @@ export function createAccountStore(db, {
         CASE WHEN r.referrer_account_id = ? THEN 'invited' ELSE 'referred' END AS direction,
         other.id AS otherId, other.name AS otherName, other.shop_name AS otherShop,
         other.name_ciphertext AS otherNameCiphertext, other.shop_name_ciphertext AS otherShopCiphertext,
+        other.phone_ciphertext AS otherPhoneCiphertext, other.phone AS otherPhone,
+        other.county_ciphertext AS otherCountyCiphertext, other.county AS otherCounty,
+        other.referral_code AS otherReferralCode, other.marketing_opt_in AS otherMarketingOptIn,
         other.email AS otherEmail
       FROM referral_rewards r
       JOIN accounts other ON other.id = CASE
@@ -1353,17 +1436,33 @@ export function createAccountStore(db, {
         ELSE r.referrer_account_id END
       WHERE r.referrer_account_id = ? OR r.referred_account_id = ?
       ORDER BY r.created_at DESC
-    `).all(accountId, accountId, accountId, accountId).map((ref) => ({
-      id: ref.id,
-      points: ref.points,
-      createdAt: ref.createdAt,
-      direction: ref.direction,
-      otherName: (ref.otherNameCiphertext ? decryptText(ref.otherNameCiphertext, `account:${ref.otherId}:name`) : null) ??
-        (ref.otherName === REDACTED_TEXT ? '' : ref.otherName),
-      otherShop: (ref.otherShopCiphertext ? decryptText(ref.otherShopCiphertext, `account:${ref.otherId}:shop_name`) : null) ??
-        (ref.otherShop === REDACTED_TEXT ? '' : ref.otherShop),
-      otherEmail: ref.otherEmail,
-    }));
+    `).all(accountId, accountId, accountId, accountId).map((ref) => {
+      const otherDecrypted = decryptAccountRow({
+        id: ref.otherId,
+        name: ref.otherName,
+        name_ciphertext: ref.otherNameCiphertext,
+        shop_name: ref.otherShop,
+        shop_name_ciphertext: ref.otherShopCiphertext,
+        phone_ciphertext: ref.otherPhoneCiphertext,
+        phone: ref.otherPhone,
+        county_ciphertext: ref.otherCountyCiphertext,
+        county: ref.otherCounty,
+      });
+      return {
+        id: ref.id,
+        points: ref.points,
+        createdAt: ref.createdAt,
+        direction: ref.direction,
+        otherId: ref.otherId,
+        otherName: otherDecrypted.name,
+        otherShop: otherDecrypted.shopName,
+        otherEmail: ref.otherEmail,
+        otherPhone: otherDecrypted.phone,
+        otherCounty: otherDecrypted.county,
+        otherReferralCode: ref.otherReferralCode ?? '',
+        otherMarketingOptIn: ref.otherMarketingOptIn !== 0,
+      };
+    });
     const extra = db.prepare(`
       SELECT
         (SELECT COUNT(*) FROM sessions WHERE account_id = ?) AS sessionCount,
@@ -1407,7 +1506,11 @@ export function createAccountStore(db, {
       SELECT id, name, shop_name, email,
         phone_ciphertext, phone, phone_hash AS phoneHash,
         name_ciphertext, shop_name_ciphertext, county_ciphertext,
-        country, county, created_at AS createdAt, status
+        country, county, referral_code AS referralCode,
+        marketing_opt_in AS marketingOptIn, cookies_accepted_at AS cookiesAcceptedAt,
+        created_at AS createdAt, status,
+        (SELECT COUNT(*) FROM referral_rewards r WHERE r.referrer_account_id = accounts.id) AS referralCount,
+        (SELECT COALESCE(SUM(points), 0) FROM referral_rewards r WHERE r.referrer_account_id = accounts.id) AS referralPoints
       FROM accounts ORDER BY created_at ASC
     `).all().map((row) => {
       const account = decryptAccountRow(row);
@@ -1427,6 +1530,11 @@ export function createAccountStore(db, {
         phoneHash: row.phoneHash,
         country: row.country,
         county: account.county,
+        referralCode: row.referralCode ?? '',
+        referralCount: Number(row.referralCount ?? 0),
+        referralPoints: Number(row.referralPoints ?? 0),
+        marketingOptIn: row.marketingOptIn !== 0,
+        cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
         createdAt: row.createdAt,
         status: row.status,
         productCount: items.length,
@@ -1474,11 +1582,17 @@ export function createAccountStore(db, {
         referrer.name_ciphertext AS referrerNameCiphertext,
         referrer.shop_name AS referrerShop,
         referrer.shop_name_ciphertext AS referrerShopCiphertext,
+        referrer.phone_ciphertext AS referrerPhoneCiphertext, referrer.phone AS referrerPhone,
+        referrer.county_ciphertext AS referrerCountyCiphertext, referrer.county AS referrerCounty,
+        referrer.referral_code AS referrerCode, referrer.marketing_opt_in AS referrerMarketingOptIn,
         referrer.email AS referrerEmail,
         referred.id AS referredId, referred.name AS referredName,
         referred.name_ciphertext AS referredNameCiphertext,
         referred.shop_name AS referredShop,
         referred.shop_name_ciphertext AS referredShopCiphertext,
+        referred.phone_ciphertext AS referredPhoneCiphertext, referred.phone AS referredPhone,
+        referred.county_ciphertext AS referredCountyCiphertext, referred.county AS referredCounty,
+        referred.referral_code AS referredCode, referred.marketing_opt_in AS referredMarketingOptIn,
         referred.email AS referredEmail
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
@@ -1491,6 +1605,10 @@ export function createAccountStore(db, {
         name_ciphertext: row.referrerNameCiphertext,
         shop_name: row.referrerShop,
         shop_name_ciphertext: row.referrerShopCiphertext,
+        phone_ciphertext: row.referrerPhoneCiphertext,
+        phone: row.referrerPhone,
+        county_ciphertext: row.referrerCountyCiphertext,
+        county: row.referrerCounty,
       });
       const referredAcc = decryptAccountRow({
         id: row.referredId,
@@ -1498,6 +1616,10 @@ export function createAccountStore(db, {
         name_ciphertext: row.referredNameCiphertext,
         shop_name: row.referredShop,
         shop_name_ciphertext: row.referredShopCiphertext,
+        phone_ciphertext: row.referredPhoneCiphertext,
+        phone: row.referredPhone,
+        county_ciphertext: row.referredCountyCiphertext,
+        county: row.referredCounty,
       });
       return {
         id: row.id,
@@ -1507,10 +1629,18 @@ export function createAccountStore(db, {
         referrerName: referrerAcc.name,
         referrerShop: referrerAcc.shopName,
         referrerEmail: row.referrerEmail,
+        referrerPhone: referrerAcc.phone,
+        referrerCounty: referrerAcc.county,
+        referrerCode: row.referrerCode ?? '',
+        referrerMarketingOptIn: row.referrerMarketingOptIn !== 0,
         referredId: row.referredId,
         referredName: referredAcc.name,
         referredShop: referredAcc.shopName,
         referredEmail: row.referredEmail,
+        referredPhone: referredAcc.phone,
+        referredCounty: referredAcc.county,
+        referredCode: row.referredCode ?? '',
+        referredMarketingOptIn: row.referredMarketingOptIn !== 0,
       };
     });
     if (dataset === 'users') return users();
@@ -1710,7 +1840,9 @@ export function createAccountStore(db, {
 
     const allAccounts = db.prepare(`
       SELECT id, name, shop_name, name_ciphertext, shop_name_ciphertext,
-        email, county, county_ciphertext, status, created_at AS createdAt
+        phone, phone_ciphertext, email, county, county_ciphertext,
+        referral_code AS referralCode, marketing_opt_in AS marketingOptIn,
+        status, created_at AS createdAt
       FROM accounts
       ORDER BY created_at DESC
     `).all().map((row) => {
@@ -1720,8 +1852,11 @@ export function createAccountStore(db, {
         id: row.id,
         name: acc.name,
         shopName: acc.shopName,
+        phone: acc.phone,
         email: row.email,
         county: acc.county,
+        referralCode: row.referralCode ?? '',
+        marketingOptIn: row.marketingOptIn !== 0,
         status: row.status,
         createdAt: row.createdAt,
         createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : 0,
@@ -1872,8 +2007,11 @@ export function createAccountStore(db, {
       id: acc.id,
       name: acc.name,
       shopName: acc.shopName,
+      phone: acc.phone,
       email: acc.email,
       county: acc.county,
+      referralCode: acc.referralCode,
+      marketingOptIn: acc.marketingOptIn,
       status: acc.status,
       createdAt: acc.createdAt,
       productCount: productCountByAccount.get(acc.id) ?? 0,
@@ -1989,40 +2127,91 @@ export function createAccountStore(db, {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 25)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
     const term = String(search).trim().slice(0, 120).toLowerCase();
+    const digitsTerm = term.replace(/\D+/g, '');
     const rows = db.prepare(`
       SELECT r.id, r.points, r.created_at AS createdAt,
-        referrer.id AS referrerId, referrer.shop_name AS referrerShop,
+        referrer.id AS referrerId, referrer.name AS referrerName,
+        referrer.name_ciphertext AS referrerNameCiphertext,
+        referrer.shop_name AS referrerShop,
         referrer.shop_name_ciphertext AS referrerShopCiphertext,
+        referrer.phone_ciphertext AS referrerPhoneCiphertext, referrer.phone AS referrerPhone,
+        referrer.county_ciphertext AS referrerCountyCiphertext, referrer.county AS referrerCounty,
+        referrer.referral_code AS referrerCode, referrer.marketing_opt_in AS referrerMarketingOptIn,
         referrer.email AS referrerEmail,
-        referred.id AS referredId, referred.shop_name AS referredShop,
+        referred.id AS referredId, referred.name AS referredName,
+        referred.name_ciphertext AS referredNameCiphertext,
+        referred.shop_name AS referredShop,
         referred.shop_name_ciphertext AS referredShopCiphertext,
+        referred.phone_ciphertext AS referredPhoneCiphertext, referred.phone AS referredPhone,
+        referred.county_ciphertext AS referredCountyCiphertext, referred.county AS referredCounty,
+        referred.referral_code AS referredCode, referred.marketing_opt_in AS referredMarketingOptIn,
         referred.email AS referredEmail
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
       JOIN accounts referred ON referred.id = r.referred_account_id
       ORDER BY r.created_at DESC
-    `).all().map((row) => ({
-      id: row.id,
-      points: row.points,
-      createdAt: row.createdAt,
-      referrerShop: decryptAccountRow({
+    `).all().map((row) => {
+      const referrerAcc = decryptAccountRow({
         id: row.referrerId,
+        name: row.referrerName,
+        name_ciphertext: row.referrerNameCiphertext,
         shop_name: row.referrerShop,
         shop_name_ciphertext: row.referrerShopCiphertext,
-      }).shopName,
-      referrerEmail: row.referrerEmail,
-      referredShop: decryptAccountRow({
+        phone_ciphertext: row.referrerPhoneCiphertext,
+        phone: row.referrerPhone,
+        county_ciphertext: row.referrerCountyCiphertext,
+        county: row.referrerCounty,
+      });
+      const referredAcc = decryptAccountRow({
         id: row.referredId,
+        name: row.referredName,
+        name_ciphertext: row.referredNameCiphertext,
         shop_name: row.referredShop,
         shop_name_ciphertext: row.referredShopCiphertext,
-      }).shopName,
-      referredEmail: row.referredEmail,
-    })).filter((entry) => {
+        phone_ciphertext: row.referredPhoneCiphertext,
+        phone: row.referredPhone,
+        county_ciphertext: row.referredCountyCiphertext,
+        county: row.referredCounty,
+      });
+      return {
+        id: row.id,
+        points: row.points,
+        createdAt: row.createdAt,
+        referrerId: row.referrerId,
+        referrerName: referrerAcc.name,
+        referrerShop: referrerAcc.shopName,
+        referrerEmail: row.referrerEmail,
+        referrerPhone: referrerAcc.phone,
+        referrerCounty: referrerAcc.county,
+        referrerCode: row.referrerCode ?? '',
+        referrerMarketingOptIn: row.referrerMarketingOptIn !== 0,
+        referredId: row.referredId,
+        referredName: referredAcc.name,
+        referredShop: referredAcc.shopName,
+        referredEmail: row.referredEmail,
+        referredPhone: referredAcc.phone,
+        referredCounty: referredAcc.county,
+        referredCode: row.referredCode ?? '',
+        referredMarketingOptIn: row.referredMarketingOptIn !== 0,
+      };
+    }).filter((entry) => {
       if (!term) return true;
-      return entry.referrerShop.toLowerCase().includes(term) ||
+      return entry.referrerName.toLowerCase().includes(term) ||
+        entry.referrerShop.toLowerCase().includes(term) ||
         entry.referrerEmail.toLowerCase().includes(term) ||
+        entry.referrerPhone.toLowerCase().includes(term) ||
+        entry.referrerCounty.toLowerCase().includes(term) ||
+        entry.referrerCode.toLowerCase().includes(term) ||
+        entry.referredName.toLowerCase().includes(term) ||
         entry.referredShop.toLowerCase().includes(term) ||
-        entry.referredEmail.toLowerCase().includes(term);
+        entry.referredEmail.toLowerCase().includes(term) ||
+        entry.referredPhone.toLowerCase().includes(term) ||
+        entry.referredCounty.toLowerCase().includes(term) ||
+        entry.referredCode.toLowerCase().includes(term) ||
+        (digitsTerm.length >= 3 && (
+          normalizedPhone(entry.referrerPhone).includes(digitsTerm) ||
+          normalizedPhone(entry.referredPhone).includes(digitsTerm)
+        ));
     });
     return {
       referrals: rows.slice(safeOffset, safeOffset + safeLimit),
@@ -2717,6 +2906,7 @@ export function createAccountStore(db, {
 
   return {
     register,
+    updateAccountPreferences,
     updateReferralLocation,
     getReferralSummary,
     login,

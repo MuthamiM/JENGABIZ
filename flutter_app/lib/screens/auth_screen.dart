@@ -31,6 +31,7 @@ class _AuthScreenState extends State<AuthScreen> {
   bool isVerifyingCode = false;
   bool _needsAccountMigration = false;
   bool _acceptedTerms = false;
+  bool _marketingOptIn = true;
   bool _isPasswordReset = false;
   bool _resetOtpVerified = false;
   String? _resetVerificationToken;
@@ -442,6 +443,8 @@ class _AuthScreenState extends State<AuthScreen> {
         county: isSignUp ? _detectedReferralCounty ?? '' : '',
         referralCode:
             isSignUp ? _referralCodeCtrl.text.trim().toUpperCase() : '',
+        marketingOptIn: _marketingOptIn,
+        cookiesAccepted: _acceptedTerms,
         password: _passwordCtrl.text,
         items: migrationItems,
         migrate: _needsAccountMigration,
@@ -493,11 +496,11 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _recordTermsAcceptance() async {
     try {
       final preferences = await SharedPreferences.getInstance();
+      final acceptedAt = DateTime.now().toUtc().toIso8601String();
       await preferences.setInt('jengabiz_terms_acceptance_version', 1);
-      await preferences.setString(
-        'jengabiz_terms_acceptance_utc',
-        DateTime.now().toUtc().toIso8601String(),
-      );
+      await preferences.setString('jengabiz_terms_acceptance_utc', acceptedAt);
+      await preferences.setString('jengabiz_cookies_accepted_at', acceptedAt);
+      await preferences.setBool('jengabiz_pref_marketing_opt_in', _marketingOptIn);
     } catch (_) {
       // Account creation must not fail if the local acknowledgement cannot be saved.
     }
@@ -653,6 +656,8 @@ class _AuthScreenState extends State<AuthScreen> {
   void _showTerms() => showLegalDocument(context, jengaBizTerms);
 
   void _showPrivacy() => showLegalDocument(context, jengaBizPrivacy);
+
+  void _showCookies() => showLegalDocument(context, jengaBizCookies);
 
   @override
   Widget build(BuildContext context) {
@@ -1053,12 +1058,31 @@ class _AuthScreenState extends State<AuthScreen> {
                               if (_acceptedTerms) _error = null;
                             }),
                     title: const Text(
-                      'I agree to the Terms of Use and Privacy Policy.',
+                      'I agree to the Terms of Use, Privacy Policy, and Cookies & App Storage.',
                       style:
                           TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                     ),
                     subtitle: const Text(
                       'By continuing, you agree that JengaBiz stores your account and stock data securely.',
+                      style: TextStyle(fontSize: 10, color: Color(0xFF777487)),
+                    ),
+                  ),
+                  CheckboxListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _marketingOptIn,
+                    activeColor: kBlue,
+                    onChanged: _loading
+                        ? null
+                        : (optIn) => setState(
+                            () => _marketingOptIn = optIn ?? false),
+                    title: const Text(
+                      'Send me product updates, tips & offers',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Optional — onboarding follow-up & new feature updates. Change anytime in Profile.',
                       style: TextStyle(fontSize: 10, color: Color(0xFF777487)),
                     ),
                   ),
@@ -1203,6 +1227,20 @@ class _AuthScreenState extends State<AuthScreen> {
                         visualDensity: VisualDensity.compact,
                       ),
                       child: const Text('Privacy Policy',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                    const Text('·',
+                        style:
+                            TextStyle(fontSize: 11, color: Color(0xFF777487))),
+                    TextButton(
+                      onPressed: _showCookies,
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Cookies & App Storage',
                           style: TextStyle(fontSize: 11)),
                     ),
                   ],

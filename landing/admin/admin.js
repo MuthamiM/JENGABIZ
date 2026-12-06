@@ -243,8 +243,35 @@
     }
   }
 
+  function phoneCell(phone) {
+    const clean = String(phone || '').trim();
+    if (!clean) return '—';
+    const telHref = clean.replace(/[^+\d]/g, '');
+    return telHref ? `<a href="tel:${escapeHtml(telHref)}">${escapeHtml(clean)}</a>` : escapeHtml(clean);
+  }
+
+  function marketingPill(optedIn) {
+    return optedIn === false
+      ? '<span class="status-pill out">Opted out</span>'
+      : '<span class="status-pill">Opted in</span>';
+  }
+
+  function referralSummaryCell(user) {
+    const code = user.referralCode ? `<strong>${escapeHtml(user.referralCode)}</strong>` : '—';
+    const notes = [];
+    if (Number(user.referralCount) > 0) {
+      notes.push(`${number(user.referralCount)} invited · ${number(user.referralPoints)} pts`);
+    }
+    if (user.referredBy) {
+      const inviter = user.referredBy.shopName || user.referredBy.email || user.referredBy.referralCode || 'Referred';
+      notes.push(`Invited by ${escapeHtml(inviter)}`);
+    }
+    const sub = notes.length ? `<small>${notes.join(' · ')}</small>` : '<small>No referrals yet</small>';
+    return `${code}${sub}`;
+  }
+
   function userRows(rows) {
-    return rows.map((user) => `<tr><td><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.shopName)}</small></td><td>${escapeHtml(user.email)}</td><td>${escapeHtml(user.phoneMasked || '—')}</td><td>${escapeHtml([user.county, user.country].filter(Boolean).join(', ') || '—')}</td><td class="number-cell">${number(user.productCount)}</td><td>${number(user.unitsOnHand)} / ${number(user.unitsSold)}</td><td>${statusPill(user.status)}</td><td><button class="small-button" data-open-user="${escapeHtml(user.id)}" type="button">Manage</button></td></tr>`).join('');
+    return rows.map((user) => `<tr><td><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.shopName)}</small></td><td>${escapeHtml(user.email)}</td><td>${phoneCell(user.phone || user.phoneMasked)}</td><td>${escapeHtml([user.county, user.country].filter(Boolean).join(', ') || '—')}</td><td>${referralSummaryCell(user)}</td><td>${marketingPill(user.marketingOptIn)}</td><td class="number-cell">${number(user.productCount)}</td><td>${number(user.unitsOnHand)} / ${number(user.unitsSold)}</td><td>${statusPill(user.status)}</td><td><button class="small-button" data-open-user="${escapeHtml(user.id)}" type="button">Manage</button></td></tr>`).join('');
   }
 
   function userCards(rows) {
@@ -254,11 +281,14 @@
     return rows.map((user) => {
       const initials = String(user.name || 'U').trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
       const location = [user.county, user.country].filter(Boolean).join(', ') || 'Location not set';
+      const refLine = user.referredBy
+        ? `Code ${escapeHtml(user.referralCode || '—')} · Invited by ${escapeHtml(user.referredBy.shopName || user.referredBy.email)}`
+        : `Code ${escapeHtml(user.referralCode || '—')} · ${number(user.referralCount)} invited (${number(user.referralPoints)} pts)`;
       return `<article class="record-card account-card">
         <div class="card-topline"><div class="card-identity"><span class="record-avatar">${escapeHtml(initials)}</span><div class="card-heading"><h3 title="${escapeHtml(user.shopName)}">${escapeHtml(user.shopName)}</h3><p>${escapeHtml(user.name)}</p></div></div>${statusPill(user.status)}</div>
-        <div class="card-contact"><div>${icon(mailIcon)}<span title="${escapeHtml(user.email)}">${escapeHtml(user.email)}</span></div><div>${icon(phoneIcon)}<span>${escapeHtml(user.phoneMasked || 'No phone')}</span></div><div>${icon(placeIcon)}<span>${escapeHtml(location)}</span></div></div>
+        <div class="card-contact"><div>${icon(mailIcon)}<span title="${escapeHtml(user.email)}">${escapeHtml(user.email)}</span></div><div>${icon(phoneIcon)}<span>${phoneCell(user.phone || user.phoneMasked) === '—' ? 'No phone' : phoneCell(user.phone || user.phoneMasked)}</span></div><div>${icon(placeIcon)}<span>${escapeHtml(location)}</span></div></div>
         <div class="card-metrics"><div><strong>${number(user.productCount)}</strong><span>Products</span></div><div><strong>${number(user.unitsOnHand)}</strong><span>On hand</span></div><div><strong>${number(user.unitsSold)}</strong><span>Units sold</span></div></div>
-        <footer class="card-footer"><span>Joined ${date(user.createdAt)}</span><button class="card-action" data-open-user="${escapeHtml(user.id)}" type="button">Manage account ${icon('<path d="M5 12h14M13 6l6 6-6 6"/>')}</button></footer>
+        <footer class="card-footer"><span>${refLine} · ${user.marketingOptIn === false ? 'Marketing opt-out' : 'Marketing opt-in'}</span><button class="card-action" data-open-user="${escapeHtml(user.id)}" type="button">Manage account ${icon('<path d="M5 12h14M13 6l6 6-6 6"/>')}</button></footer>
       </article>`;
     }).join('');
   }
@@ -266,8 +296,9 @@
   async function renderUsers() {
     currentPage = 'users';
     setPageChrome('users');
-    pageContent.innerHTML = `${heading('Customer accounts', 'Search and manage customer profiles, shop activity, and account status.')}${searchToolbar('Search name, shop, email, county, or phone…', 'users', true)}<div class="page-tools">${viewToggle('users', userView)}<span class="result-count" id="row-count">Loading customers…</span></div><div id="records-view"></div><div id="records-pagination"></div>`;
+    pageContent.innerHTML = `${heading('Customer accounts', 'Full merchant contact details, referral attribution, and marketing preferences for follow-up.')}${searchToolbar('Search name, shop, email, full phone, county, or referral code…', 'users', true)}<div class="page-tools">${viewToggle('users', userView)}<button class="small-button" id="quick-export-users" type="button">Export contacts CSV</button><span class="result-count" id="row-count">Loading customers…</span></div><div id="records-view"></div><div id="records-pagination"></div>`;
     attachSearch(loadUserRows, 'users');
+    document.getElementById('quick-export-users')?.addEventListener('click', () => void exportData('users', 'csv'));
     pageContent.querySelectorAll('[data-kind="users"]').forEach((button) => button.addEventListener('click', () => {
       if (userView === button.dataset.view) return;
       userView = button.dataset.view;
@@ -300,7 +331,7 @@
       container.innerHTML = `<div class="record-grid">${userCards(currentRows) || '<div class="table-empty">No customer accounts found.</div>'}</div>`;
     } else {
       const rows = userRows(currentRows);
-      container.innerHTML = panel('All customers', 'Customer profile and shop activity', tableShell(['Customer / shop', 'Email', 'Phone', 'Location', 'Items', 'On hand / sold', 'Status', 'Manage'], rows, 'No customer accounts found.'));
+      container.innerHTML = panel('All customers', 'Full customer contact details, referrals, and marketing status', tableShell(['Customer / shop', 'Email', 'Phone', 'Location', 'Referrals', 'Marketing', 'Items', 'On hand / sold', 'Status', 'Manage'], rows, 'No customer accounts found.'));
     }
     const count = document.getElementById('row-count');
     if (count) count.textContent = `${number(currentTotal)} customers`;
@@ -318,13 +349,13 @@
       if (currentPage !== 'users' || detailUserId !== id) return;
       const user = result.user;
       const stockRows = (result.stock || []).map((item) => `<tr><td><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.sku || 'No SKU')}</small></td><td>${escapeHtml(item.category)}</td><td>${number(item.stockRemaining)}</td><td>${number(item.unitsSold)}</td><td>${number(item.price)}</td><td>${item.hasImage ? 'Image saved' : '—'}</td></tr>`).join('');
-      const referralRows = (result.referrals || []).map((ref) => `<tr><td>${escapeHtml(ref.direction)}</td><td><strong>${escapeHtml(ref.otherShop)}</strong><small>${escapeHtml(ref.otherName)} · ${escapeHtml(ref.otherEmail)}</small></td><td>${number(ref.points)}</td><td>${date(ref.createdAt, true)}</td></tr>`).join('');
+      const referralRows = (result.referrals || []).map((ref) => `<tr><td>${escapeHtml(ref.direction)}</td><td><strong>${escapeHtml(ref.otherShop)}</strong><small>${escapeHtml(ref.otherName)} · ${escapeHtml(ref.otherEmail)} · ${phoneCell(ref.otherPhone)}</small></td><td>${escapeHtml(ref.otherReferralCode || '—')}<small>${escapeHtml(ref.otherCounty || '—')}</small></td><td>${number(ref.points)}</td><td>${date(ref.createdAt, true)}</td></tr>`).join('');
       const isSuspended = user.status === 'suspended';
       pageContent.innerHTML = `${heading(user.shopName, `${user.name} · Customer account`)}<div class="detail-toolbar"><button class="small-button" id="back-users" type="button">← All customers</button><span>${statusPill(user.status)}</span><button class="${isSuspended ? 'success-button' : 'danger-button'}" id="change-customer-status" type="button">${isSuspended ? 'Reactivate account' : 'Suspend account'}</button></div>
-        <div class="detail-grid"><section class="panel detail-panel"><header class="panel-header"><div><h2>Customer profile</h2><span class="panel-subtitle">Sensitive contact information shown to administrators</span></div></header><dl class="detail-fields"><div><dt>Name</dt><dd>${escapeHtml(user.name)}</dd></div><div><dt>Email</dt><dd>${escapeHtml(user.email)}</dd></div><div><dt>Phone</dt><dd>${escapeHtml(user.phone || 'Not provided')}</dd></div><div><dt>Phone fingerprint</dt><dd class="hash-value">${escapeHtml(user.phoneHash || 'Not provided')}</dd></div><div><dt>Location</dt><dd>${escapeHtml([user.county, user.country].filter(Boolean).join(', ') || 'Not set')}</dd></div><div><dt>Joined</dt><dd>${date(user.createdAt)}</dd></div><div><dt>Referral code</dt><dd>${escapeHtml(user.referralCode || '—')}</dd></div><div><dt>Account ID</dt><dd class="hash-value">${escapeHtml(user.id)}</dd></div></dl></section>
+        <div class="detail-grid"><section class="panel detail-panel"><header class="panel-header"><div><h2>Customer profile</h2><span class="panel-subtitle">Sensitive contact information shown to administrators</span></div></header><dl class="detail-fields"><div><dt>Name</dt><dd>${escapeHtml(user.name)}</dd></div><div><dt>Email</dt><dd>${escapeHtml(user.email)}</dd></div><div><dt>Phone</dt><dd>${phoneCell(user.phone) === '—' ? 'Not provided' : phoneCell(user.phone)}</dd></div><div><dt>Marketing updates</dt><dd>${marketingPill(user.marketingOptIn)}</dd></div><div><dt>Location</dt><dd>${escapeHtml([user.county, user.country].filter(Boolean).join(', ') || 'Not set')}</dd></div><div><dt>Joined</dt><dd>${date(user.createdAt)}</dd></div><div><dt>Referral code</dt><dd>${escapeHtml(user.referralCode || '—')}</dd></div><div><dt>Cookies &amp; storage accepted</dt><dd>${user.cookiesAcceptedAt ? date(user.cookiesAcceptedAt, true) : 'Accepted via app terms'}</dd></div><div><dt>Account ID</dt><dd class="hash-value">${escapeHtml(user.id)}</dd></div></dl></section>
         <section class="panel detail-panel"><header class="panel-header"><div><h2>Account activity</h2><span class="panel-subtitle">No session or push tokens are exposed</span></div></header><div class="activity-grid"><div><strong>${number(result.activity?.sessionCount)}</strong><span>Sessions</span></div><div><strong>${number(result.activity?.deviceCount)}</strong><span>Push devices</span></div><div><strong>${number(result.activity?.imageCount)}</strong><span>Product images</span></div></div></section></div>
         ${panel('Inventory records', `${number((result.stock || []).length)} products`, tableShell(['Product', 'Category', 'On hand', 'Units sold', 'Price', 'Image'], stockRows, 'No products saved.'))}
-        ${panel('Referral records', `${number((result.referrals || []).length)} related referrals`, tableShell(['Direction', 'Other account', 'Points', 'Date'], referralRows, 'No referral records.'))}`;
+        ${panel('Referral records', `${number((result.referrals || []).length)} related referrals`, tableShell(['Direction', 'Other account & contact', 'Code / County', 'Points', 'Date'], referralRows, 'No referral records.'))}`;
       document.getElementById('back-users').addEventListener('click', () => void renderUsers());
       document.getElementById('change-customer-status').addEventListener('click', () => void changeStatus(user.id, isSuspended ? 'active' : 'suspended'));
     } catch (error) { handleRequestError(error); }
@@ -397,15 +428,15 @@
   }
 
   function referralRows(rows) {
-    return rows.map((row) => `<tr><td><strong>${escapeHtml(row.referrerShop)}</strong><small>${escapeHtml(row.referrerEmail)}</small></td><td><strong>${escapeHtml(row.referredShop)}</strong><small>${escapeHtml(row.referredEmail)}</small></td><td><span class="points-pill">${number(row.points)}</span></td><td>${date(row.createdAt, true)}</td></tr>`).join('');
+    return rows.map((row) => `<tr><td><strong>${escapeHtml(row.referrerShop)}</strong><small>${escapeHtml(row.referrerName)} · ${escapeHtml(row.referrerEmail)} · ${phoneCell(row.referrerPhone)}</small><small>Code ${escapeHtml(row.referrerCode || '—')} · ${escapeHtml(row.referrerCounty || 'No county')}</small></td><td><strong>${escapeHtml(row.referredShop)}</strong><small>${escapeHtml(row.referredName)} · ${escapeHtml(row.referredEmail)} · ${phoneCell(row.referredPhone)}</small><small>${escapeHtml(row.referredCounty || 'No county')} · ${row.referredMarketingOptIn === false ? 'Marketing opt-out' : 'Marketing opt-in'}</small></td><td><span class="points-pill">${number(row.points)}</span></td><td>${date(row.createdAt, true)}</td></tr>`).join('');
   }
 
   function referralCards(rows) {
     return rows.map((row) => `<article class="record-card referral-card">
       <header class="card-topline"><span class="referral-label">COMPLETED REFERRAL</span><span class="points-pill">+${number(row.points)} pts</span></header>
-      <div class="referral-party"><span>REFERRED BY</span><strong title="${escapeHtml(row.referrerShop)}">${escapeHtml(row.referrerShop)}</strong><small title="${escapeHtml(row.referrerEmail)}">${escapeHtml(row.referrerEmail)}</small></div>
+      <div class="referral-party"><span>REFERRED BY (${escapeHtml(row.referrerCode || '—')})</span><strong title="${escapeHtml(row.referrerShop)}">${escapeHtml(row.referrerShop)}</strong><small>${escapeHtml(row.referrerName)} · ${escapeHtml(row.referrerEmail)} · ${phoneCell(row.referrerPhone)}</small><small>${escapeHtml(row.referrerCounty || 'No county')}</small></div>
       <div class="referral-connector"><span></span><b>${icon('<path d="M5 12h14M13 6l6 6-6 6"/>')}</b><span></span></div>
-      <div class="referral-party referral-recipient"><span>NEW ACCOUNT</span><strong title="${escapeHtml(row.referredShop)}">${escapeHtml(row.referredShop)}</strong><small title="${escapeHtml(row.referredEmail)}">${escapeHtml(row.referredEmail)}</small></div>
+      <div class="referral-party referral-recipient"><span>NEW ACCOUNT</span><strong title="${escapeHtml(row.referredShop)}">${escapeHtml(row.referredShop)}</strong><small>${escapeHtml(row.referredName)} · ${escapeHtml(row.referredEmail)} · ${phoneCell(row.referredPhone)}</small><small>${escapeHtml(row.referredCounty || 'No county')} · ${row.referredMarketingOptIn === false ? 'Marketing opt-out' : 'Marketing opt-in'}</small></div>
       <footer class="card-footer"><span>Recorded ${date(row.createdAt, true)}</span><span class="referral-earned">${number(row.points)} points awarded</span></footer>
     </article>`).join('');
   }
@@ -413,8 +444,9 @@
   async function renderReferrals() {
     currentPage = 'referrals';
     setPageChrome('referrals');
-    pageContent.innerHTML = `${heading('Referrals', 'Review referral points and the customer accounts connected to them.')}${searchToolbar('Search shop names or account emails…', 'referrals')}<div class="page-tools">${viewToggle('referrals', referralView)}<span class="result-count" id="row-count">Loading referrals…</span></div><div id="records-view"></div><div id="records-pagination"></div>`;
+    pageContent.innerHTML = `${heading('Referrals', 'Full inviter and referred merchant contacts, codes, counties, and points for follow-up.')}${searchToolbar('Search shop, name, email, phone, county, or referral code…', 'referrals')}<div class="page-tools">${viewToggle('referrals', referralView)}<button class="small-button" id="quick-export-referrals" type="button">Export referrals CSV</button><span class="result-count" id="row-count">Loading referrals…</span></div><div id="records-view"></div><div id="records-pagination"></div>`;
     attachSearch(loadReferralRows, 'referrals');
+    document.getElementById('quick-export-referrals')?.addEventListener('click', () => void exportData('referrals', 'csv'));
     pageContent.querySelectorAll('[data-kind="referrals"]').forEach((button) => button.addEventListener('click', () => {
       if (referralView === button.dataset.view) return;
       referralView = button.dataset.view;
@@ -565,7 +597,7 @@
       const level = Math.max(0, Math.min(100, Math.ceil((Number(row.count) / max) * 10) * 10));
       return `<div class="bar-column"><span class="bar-count">${number(row.count)}</span><div class="bar-track"><div class="bar h${level}"></div></div><span class="bar-label">${escapeHtml(row.label)}</span></div>`;
     }).join('');
-    const recentRows = (data.recentShops || []).map((user) => `<tr><td><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.shopName)}</small></td><td>${escapeHtml(user.email)}</td><td>${statusPill(user.status || 'active')}</td><td>${number(user.productCount)}</td><td>${date(user.createdAt)}</td></tr>`).join('');
+    const recentRows = (data.recentShops || []).map((user) => `<tr><td><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.shopName)}</small></td><td>${escapeHtml(user.email)}<small>${phoneCell(user.phone)}</small></td><td>${escapeHtml(user.referralCode || '—')}</td><td>${marketingPill(user.marketingOptIn)}</td><td>${statusPill(user.status || 'active')}</td><td>${number(user.productCount)}</td><td>${date(user.createdAt)}</td></tr>`).join('');
     const lowRows = (data.lowStockItems || []).slice(0, 5).map((item) => `<div class="attention-row"><div><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.shopName)} · ${escapeHtml(item.category)}</small></div><span class="attention-quantity ${Number(item.stockRemaining) === 0 ? 'empty' : ''}">${number(item.stockRemaining)} left</span></div>`).join('');
     const presetOptions = [
       ['today', 'Today'],
@@ -590,7 +622,7 @@
       <div class="kpi-grid">${kpi('Customer accounts', t.shops, isAllTime ? 'All registered shops' : `Joined in period · ${number(allT.shops)} total`, shopIcon)}${kpi('Active accounts', t.activeUsers, isAllTime ? `${number(t.suspendedUsers)} suspended` : `${number(t.suspendedUsers)} suspended · ${number(allT.activeUsers)} active total`, activeIcon)}${kpi('Products tracked', t.products, isAllTime ? 'Across all customers' : `From joined shops · ${number(allT.products)} total`, itemIcon)}${kpi('Units on hand', t.unitsOnHand, isAllTime ? `${number(t.unitsSold)} recorded sold` : `${number(t.unitsSold)} sold · ${number(allT.unitsOnHand)} total`, qtyIcon)}${kpi('Referral points', t.referralPoints, isAllTime ? `${number(t.referrals)} completed referrals` : `${number(t.referrals)} referrals in range · ${number(allT.referralPoints)} total`, referralIcon)}</div>
       <div class="dashboard-grid"><section class="panel"><header class="panel-header"><div><h2>Customer signups</h2><span class="panel-subtitle">${escapeHtml(period.label)} · ${escapeHtml(spanText)}</span></div><span class="chart-legend"><i></i> New accounts</span></header><div class="chart-wrap"><div class="bar-chart ${barColsClass}">${signupChart}</div></div></section>
       ${panel('Inventory attention', isAllTime ? 'Low and out-of-stock products' : `Low stock (${number(t.outOfStock)} out, ${number(t.lowStock)} low)`, `<div class="stock-summary">${lowRows || '<div class="attention-empty">No low stock records in this window.</div>'}</div>`, '<button class="text-link" data-go="inventory" type="button">View inventory</button>')}</div>
-      ${panel('Recently joined customers', `Accounts created in ${period.label}`, tableShell(['Customer / shop', 'Email', 'Status', 'Products', 'Joined'], recentRows, 'No customers registered in this date window.'), '<button class="text-link" data-go="users" type="button">Manage users</button>')}`;
+      ${panel('Recently joined customers', `Accounts created in ${period.label}`, tableShell(['Customer / shop', 'Email & full phone', 'Referral code', 'Marketing', 'Status', 'Products', 'Joined'], recentRows, 'No customers registered in this date window.'), '<button class="text-link" data-go="users" type="button">Manage users</button>')}`;
     pageContent.querySelectorAll('[data-go]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.go)));
     document.getElementById('overview-range-filter')?.addEventListener('change', (event) => {
       overviewFilter.range = event.target.value;

@@ -102,6 +102,36 @@ const jengaBizPrivacy = LegalDocument(
   ],
 );
 
+const jengaBizCookies = LegalDocument(
+  title: 'Cookies & App Storage',
+  sections: [
+    LegalSection(
+      'Essential on-device app storage',
+      'The JengaBiz Android app uses native device storage instead of browser cookies. It stores your encrypted session token, sign-in credentials, preferences, stock catalog, profile photo, and cached product thumbnails so your shop works reliably offline and launches quickly.',
+    ),
+    LegalSection(
+      'Web portal cookies',
+      'When you visit jengabiz.mftechnologies.org, the website uses a strictly necessary first-party cookie to remember your cookie banner choice. You can adjust optional Analytics or Marketing website preferences anytime from the Cookie settings link in the site footer.',
+    ),
+    LegalSection(
+      'Product updates & follow-up marketing',
+      'During sign-up or inside Profile → Preferences, you can choose whether to receive product updates, new version releases, onboarding help, and future JengaBiz offers via email or phone. Turning Product updates & marketing off stops promotional follow-up messages while keeping essential security and service notices active.',
+    ),
+    LegalSection(
+      'Referral data & attribution',
+      'When you enter a referral code or enable county detection for Refer & Earn, JengaBiz records the link between the inviting shop and new account plus the detected county to calculate referral points and prevent duplicate abuse.',
+    ),
+    LegalSection(
+      'Clearing stored data',
+      'Clearing Android app storage or uninstalling JengaBiz removes cached items, local logs, and preferences from this device. Synced shop records remain safely in your JengaBiz account until you request account closure at info@mftechnologies.org.',
+    ),
+    LegalSection(
+      'Contact',
+      'Questions about cookies, storage, or marketing preferences? Email info@mftechnologies.org or call 0748 329 410 / 0712 742 991.',
+    ),
+  ],
+);
+
 Future<void> showLegalDocument(BuildContext context, LegalDocument document) {
   return showModalBottomSheet<void>(
     context: context,

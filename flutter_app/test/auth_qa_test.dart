@@ -170,6 +170,7 @@ void main() {
     expect(find.text('Password'), findsOneWidget);
     expect(find.text('Terms of Use'), findsOneWidget);
     expect(find.text('Privacy Policy'), findsOneWidget);
+    expect(find.text('Cookies & App Storage'), findsOneWidget);
     expect(find.text('Read:'), findsNothing);
     expect(
       find.text('Your account and stock sync securely and stay cached offline.'),
@@ -182,6 +183,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('JengaBiz is provided by MF Technologies'),
         findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Cookies & App Storage'));
+    await tester.tap(find.text('Cookies & App Storage'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Essential on-device app storage'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('New Account'));
+    await tester.tap(find.text('New Account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send me product updates, tips & offers'), findsOneWidget);
   });
 
   testWidgets(

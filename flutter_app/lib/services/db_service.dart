@@ -28,6 +28,8 @@ class JengaUser {
   final String country;
   final String county;
   final String referralCode;
+  final bool marketingOptIn;
+  final String cookiesAcceptedAt;
   final String createdAt;
   final String? passwordSalt;
   final String? passwordHash;
@@ -42,6 +44,8 @@ class JengaUser {
     this.country = '',
     this.county = '',
     this.referralCode = '',
+    this.marketingOptIn = true,
+    this.cookiesAcceptedAt = '',
     this.passwordSalt,
     this.passwordHash,
   });
@@ -55,6 +59,8 @@ class JengaUser {
         'country': country,
         'county': county,
         'referralCode': referralCode,
+        'marketingOptIn': marketingOptIn,
+        'cookiesAcceptedAt': cookiesAcceptedAt,
         'createdAt': createdAt,
         if (passwordSalt != null) 'passwordSalt': passwordSalt,
         if (passwordHash != null) 'passwordHash': passwordHash,
@@ -69,6 +75,10 @@ class JengaUser {
         country: json['country'] as String? ?? '',
         county: json['county'] as String? ?? '',
         referralCode: json['referralCode'] as String? ?? '',
+        marketingOptIn: json['marketingOptIn'] is bool
+            ? json['marketingOptIn'] as bool
+            : true,
+        cookiesAcceptedAt: json['cookiesAcceptedAt'] as String? ?? '',
         createdAt:
             json['createdAt'] as String? ?? DateTime.now().toIso8601String(),
         passwordSalt: json['passwordSalt'] as String?,

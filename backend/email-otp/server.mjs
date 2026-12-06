@@ -367,6 +367,8 @@ export function createEmailOtpHandler({
     const referralCode = typeof payload.referralCode === 'string'
       ? payload.referralCode.trim().toUpperCase()
       : '';
+    const marketingOptIn = typeof payload.marketingOptIn === 'boolean' ? payload.marketingOptIn : true;
+    const cookiesAccepted = typeof payload.cookiesAccepted === 'boolean' ? payload.cookiesAccepted : true;
     const password = typeof payload.password === 'string' ? payload.password : '';
     if (!name || name.length > 120 || !shopName || shopName.length > 120 ||
         phone.length > 40 || county.length > 100 ||
@@ -377,7 +379,17 @@ export function createEmailOtpHandler({
     if (password.length < 8 || Buffer.byteLength(password) > 1024) return null;
     const items = validateStockItems(payload.items ?? []);
     if (!items) return null;
-    return { name, shopName, phone, county, referralCode, password, items };
+    return {
+      name,
+      shopName,
+      phone,
+      county,
+      referralCode,
+      marketingOptIn,
+      cookiesAccepted,
+      password,
+      items,
+    };
   }
 
   function requestIp(request) {
@@ -415,6 +427,7 @@ export function createEmailOtpHandler({
         '/email-auth/logout',
         '/email-auth/stock/items',
         '/email-auth/profile/image',
+        '/email-auth/profile/preferences',
         '/email-auth/notifications/device',
         '/email-auth/referrals',
         '/email-auth/referrals/location',
@@ -448,7 +461,7 @@ export function createEmailOtpHandler({
           ? request.method === 'GET'
         : path === '/email-auth/referrals'
           ? request.method === 'GET'
-        : path === '/email-auth/referrals/location'
+        : path === '/email-auth/referrals/location' || path === '/email-auth/profile/preferences'
           ? request.method === 'PUT'
         : securityCaptureMatch
           ? request.method === 'POST'
@@ -736,6 +749,7 @@ export function createEmailOtpHandler({
           (path === '/email-auth/stock/items' && request.method === 'PUT') ||
           (stockImageMatch && request.method === 'PUT') ||
           (profileImageMatch && ['PUT', 'DELETE'].includes(request.method)) ||
+          (path === '/email-auth/profile/preferences' && request.method === 'PUT') ||
           (path === '/email-auth/referrals/location' && request.method === 'PUT') ||
           (path === '/email-auth/notifications/device' && ['POST', 'DELETE'].includes(request.method)) ||
           (securityCaptureMatch && request.method === 'POST');
@@ -748,6 +762,18 @@ export function createEmailOtpHandler({
         }
         if (path === '/email-auth/me') {
           return json(response, 200, { success: true, user: session.user });
+        }
+        if (path === '/email-auth/profile/preferences' && request.method === 'PUT') {
+          if (typeof payload?.marketingOptIn !== 'boolean') {
+            return json(response, 400, { success: false, message: 'Provide a valid marketing preference.' });
+          }
+          const user = accounts.updateAccountPreferences(session.id, {
+            marketingOptIn: payload.marketingOptIn,
+          });
+          if (!user) {
+            return json(response, 404, { success: false, message: 'Account was not found.' });
+          }
+          return json(response, 200, { success: true, user });
         }
         if (path === '/email-auth/storage') {
           return json(response, 200, {

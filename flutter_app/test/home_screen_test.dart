@@ -612,6 +612,8 @@ void main() {
     expect(find.text('Business Analytics'), findsNothing);
     expect(find.text('Notifications'), findsOneWidget);
     expect(find.text('Push notifications'), findsOneWidget);
+    expect(find.text('Product updates & marketing'), findsOneWidget);
+    expect(find.text('Cookies & App Storage'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
