@@ -1,11 +1,11 @@
 {
-  "version_name": "1.1.31",
-  "version_code": 42,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.31/JengaBiz-1.1.31.apk",
-  "sha256": "e69afced71115e0ef5142a9b0980c790d72356716c540ce8a0b535efc47624e0",
+  "version_name": "1.1.32",
+  "version_code": 43,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.32/JengaBiz-1.1.32.apk",
+  "sha256": "8bdb7b008b8022eeeffb8b9623f221f93f84394db3d5a496a3177839519a7c2f",
   "release_notes": [
-    "Encrypted local mobile vaults and SQLite PII, stock items, sync keys, and image blobs at rest.",
-    "Added per-session HMAC-SHA256 request signing and strict replay/timestamp verification for sync APIs.",
-    "Enforced 0700/0600 sandbox permissions, Android TLS certificate pinning, and non-blocking RASP integrity alerts."
+    "Updated Business Analytics with live date range filters (Today, Last 7 Days, This Month, This Quarter, This Year, All Time, and Custom Range) filtering M-Pesa inflows and outflows.",
+    "Includes encrypted local storage, signed backend synchronization, and TLS certificate pinning.",
+    "Fixed Analytics screen layout responsiveness on compact screens."
   ]
 }

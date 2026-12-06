@@ -5,6 +5,7 @@ import 'package:duka_ledger/main.dart';
 import 'package:duka_ledger/screens/stock_screen.dart';
 import 'package:duka_ledger/services/api_service.dart';
 import 'package:duka_ledger/services/db_service.dart';
+import 'package:duka_ledger/services/mpesa_sms_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -605,6 +606,87 @@ void main() {
 
     expect(find.text('M-PESA SMS sync'), findsNothing);
     expect(find.text('Push notifications'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('analytics screen filters by reporting period date range',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 960);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final mpesa = MpesaSmsService.instance;
+    final originalTxns =
+        List<MpesaTransaction>.from(mpesa.transactions.value);
+    addTearDown(() => mpesa.transactions.value = originalTxns);
+
+    final now = DateTime.now();
+    mpesa.transactions.value = [
+      MpesaTransaction(
+        id: 'tx-today',
+        code: 'UA11111111',
+        amount: 1500,
+        type: MpesaTransactionType.received,
+        party: 'Alice',
+        date: now,
+        rawBody: 'Today txn',
+      ),
+      MpesaTransaction(
+        id: 'tx-week',
+        code: 'UA22222222',
+        amount: 2500,
+        type: MpesaTransactionType.received,
+        party: 'Bob',
+        date: now.subtract(const Duration(days: 3)),
+        rawBody: 'Week txn',
+      ),
+    ];
+
+    final db = JengaDB.instance;
+    db.currentUser = null;
+    db.items = [
+      StockItem(
+        id: 'an-1',
+        name: 'Flour',
+        category: 'Food',
+        price: 500,
+        costPrice: 300,
+        stockRemaining: 4,
+        unitsSold: 2,
+        sku: 'FL-1',
+        imageUrl: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AnalyticsScreen(go: (_) {}, unread: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('All Time'), findsOneWidget);
+    expect(find.text('KES 1.0K'), findsWidgets);
+
+    await tester.tap(find.text('All Time'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Today'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('1 M-Pesa txns'), findsOneWidget);
+    expect(find.text('KES 1.5K'), findsWidgets);
+
+    await tester.tap(find.text('Today'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Last 7 Days'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Last 7 Days'), findsOneWidget);
+    expect(find.text('2 M-Pesa txns'), findsOneWidget);
+    expect(find.text('KES 4.0K'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }

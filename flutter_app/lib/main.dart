@@ -1856,13 +1856,16 @@ class AnalyticsScreen extends StatefulWidget {
 }
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
-  String selectedPeriod = 'July 2024';
+  String selectedPeriod = 'All Time';
+  DateTimeRange? _customRange;
   static const periods = [
+    'All Time',
     'Today',
-    'This Week',
-    'July 2024',
+    'Last 7 Days',
+    'This Month',
     'This Quarter',
-    'Year 2024'
+    'This Year',
+    'Custom Range',
   ];
 
   String _fmt(double v) {
@@ -1871,15 +1874,107 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return 'KES ${v.toStringAsFixed(0)}';
   }
 
+  static String _shortDate(DateTime d) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${d.day} ${months[d.month - 1]}';
+  }
+
+  DateTimeRange _resolveDateRange(DateTime now) {
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
+    switch (selectedPeriod) {
+      case 'Today':
+        return DateTimeRange(start: todayStart, end: todayEnd);
+      case 'Last 7 Days':
+        return DateTimeRange(
+          start: todayStart.subtract(const Duration(days: 6)),
+          end: todayEnd,
+        );
+      case 'This Month':
+        return DateTimeRange(
+          start: DateTime(now.year, now.month, 1),
+          end: todayEnd,
+        );
+      case 'This Quarter':
+        final quarterStartMonth = ((now.month - 1) ~/ 3) * 3 + 1;
+        return DateTimeRange(
+          start: DateTime(now.year, quarterStartMonth, 1),
+          end: todayEnd,
+        );
+      case 'This Year':
+        return DateTimeRange(start: DateTime(now.year, 1, 1), end: todayEnd);
+      case 'Custom Range':
+        if (_customRange != null) {
+          return DateTimeRange(
+            start: DateTime(
+              _customRange!.start.year,
+              _customRange!.start.month,
+              _customRange!.start.day,
+            ),
+            end: DateTime(
+              _customRange!.end.year,
+              _customRange!.end.month,
+              _customRange!.end.day,
+              23,
+              59,
+              59,
+              999,
+            ),
+          );
+        }
+        return DateTimeRange(
+          start: todayStart.subtract(const Duration(days: 29)),
+          end: todayEnd,
+        );
+      default:
+        return DateTimeRange(
+          start: DateTime(now.year, 1, 1),
+          end: todayEnd,
+        );
+    }
+  }
+
+  String _periodDisplayLabel() {
+    if (selectedPeriod == 'Custom Range' && _customRange != null) {
+      return '${_shortDate(_customRange!.start)} – ${_shortDate(_customRange!.end)}';
+    }
+    return selectedPeriod;
+  }
+
+  Future<void> _pickCustomRange() async {
+    final now = DateTime.now();
+    final initial = _customRange ??
+        DateTimeRange(
+          start: now.subtract(const Duration(days: 6)),
+          end: now,
+        );
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2023, 1, 1),
+      lastDate: DateTime(now.year, now.month, now.day),
+      initialDateRange: initial,
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _customRange = picked;
+        selectedPeriod = 'Custom Range';
+      });
+    }
+  }
+
   void _showPeriodPicker() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1888,9 +1983,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Select Reporting Period',
-                      style:
-                          TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  const Expanded(
+                    child: Text('Select Reporting Period',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800)),
+                  ),
                   IconButton(
                     icon: const Icon(Icons.close_rounded),
                     onPressed: () => Navigator.pop(ctx),
@@ -1900,7 +1997,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               const Divider(),
               for (final p in periods)
                 ListTile(
-                  title: Text(p,
+                  dense: true,
+                  title: Text(
+                      p == 'Custom Range' && _customRange != null
+                          ? 'Custom Range (${_shortDate(_customRange!.start)} – ${_shortDate(_customRange!.end)})'
+                          : p,
                       style: TextStyle(
                           fontWeight: selectedPeriod == p
                               ? FontWeight.w800
@@ -1910,8 +2011,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       ? const Icon(Icons.check_circle_rounded, color: kBlue)
                       : null,
                   onTap: () {
-                    setState(() => selectedPeriod = p);
                     Navigator.pop(ctx);
+                    if (p == 'Custom Range') {
+                      unawaited(_pickCustomRange());
+                    } else {
+                      setState(() => selectedPeriod = p);
+                    }
                   },
                 ),
             ],
@@ -1955,7 +2060,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     style: const TextStyle(
                         fontSize: 17, fontWeight: FontWeight.w800))),
             const SizedBox(height: 7),
-            Pill(delta, bg: const Color(0xFFEDF9F3)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Pill(delta, bg: const Color(0xFFEDF9F3)),
+            ),
           ]),
         ),
       );
@@ -2078,9 +2187,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
         const SizedBox(width: 6),
         Text(l, style: const TextStyle(fontSize: 8, color: kMuted)),
-        const Spacer(),
-        Text(v,
-            style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700)),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(v,
+                  style: const TextStyle(
+                      fontSize: 9, fontWeight: FontWeight.w700)),
+            ),
+          ),
+        ),
       ]);
 
   Widget _insight(IconData icon, String label, String value, Color bg, Color fg,
@@ -2088,21 +2206,40 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           decoration:
               BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Icon(icon, color: fg, size: 25),
-              Icon(Icons.north_east_rounded, color: fg, size: 16),
-            ]),
-            const Spacer(),
-            Text(label, style: TextStyle(fontSize: 9, color: fg)),
-            Text(value,
-                style: TextStyle(
-                    fontSize: 15, fontWeight: FontWeight.w800, color: fg)),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Icon(icon, color: fg, size: 22),
+                      Icon(Icons.north_east_rounded, color: fg, size: 16),
+                    ]),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 9.5, color: fg)),
+                    const SizedBox(height: 2),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(value,
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: fg)),
+                    ),
+                  ],
+                ),
+              ]),
         ),
       );
 
@@ -2110,33 +2247,87 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   Widget build(BuildContext context) {
     final db = JengaDB.instance;
     final items = db.items;
+    final now = DateTime.now();
+    final isAllTime = selectedPeriod == 'All Time';
 
-    // Real DB Analytics
+    // Cumulative Inventory Analytics
     final totalRevenue =
         items.fold<double>(0, (s, it) => s + it.price * it.unitsSold);
     final totalCost =
         items.fold<double>(0, (s, it) => s + it.costPrice * it.unitsSold);
-    final netProfit = totalRevenue - totalCost;
     final totalUnitsSold = items.fold<int>(0, (s, it) => s + it.unitsSold);
-    final profitMargin =
-        totalRevenue > 0 ? (netProfit / totalRevenue * 100) : 0;
     final lowStockCount =
         items.where((it) => it.isLowStock || it.isOutOfStock).length;
     final categories = db.getCategories().where((c) => c != 'All').toList();
 
-    // Divide 500 items into 5 segments for the bar chart
-    final chunkSize = (items.length / 5).ceil();
-    final periodLabels = ['1–7', '8–14', '15–21', '22–28', '29–31'];
+    final range = _resolveDateRange(now);
+    final allTxns = MpesaSmsService.instance.transactions.value;
+    final filteredTxns = isAllTime
+        ? allTxns
+        : allTxns
+            .where((tx) =>
+                !tx.date.isBefore(range.start) && !tx.date.isAfter(range.end))
+            .toList();
+
+    final periodReceived = filteredTxns
+        .where((tx) => tx.type == MpesaTransactionType.received)
+        .fold<double>(0, (s, tx) => s + tx.amount);
+    final periodSpent = filteredTxns
+        .where((tx) =>
+            tx.type == MpesaTransactionType.sent ||
+            tx.type == MpesaTransactionType.paid)
+        .fold<double>(0, (s, tx) => s + tx.amount);
+
+    final double displayRevenue = isAllTime ? totalRevenue : periodReceived;
+    final double displayCost = isAllTime ? totalCost : periodSpent;
+    final double displayNet = displayRevenue - displayCost;
+    final double displayMargin =
+        displayRevenue > 0 ? (displayNet / displayRevenue * 100) : 0;
+
     final bars = <({String label, double rev, double cost})>[];
-    for (int i = 0; i < 5; i++) {
-      final start = (i * chunkSize).clamp(0, items.length);
-      final end = ((i + 1) * chunkSize).clamp(0, items.length);
-      final chunk = items.sublist(start, end);
-      final cRev =
-          chunk.fold<double>(0, (s, it) => s + it.price * it.unitsSold);
-      final cCost =
-          chunk.fold<double>(0, (s, it) => s + it.costPrice * it.unitsSold);
-      bars.add((label: periodLabels[i], rev: cRev, cost: cCost));
+    if (isAllTime) {
+      final chunkSize = (items.length / 5).ceil().clamp(1, 99999);
+      const periodLabels = ['S1', 'S2', 'S3', 'S4', 'S5'];
+      for (int i = 0; i < 5; i++) {
+        final start = (i * chunkSize).clamp(0, items.length);
+        final end = ((i + 1) * chunkSize).clamp(0, items.length);
+        final chunk = items.sublist(start, end);
+        final cRev =
+            chunk.fold<double>(0, (s, it) => s + it.price * it.unitsSold);
+        final cCost =
+            chunk.fold<double>(0, (s, it) => s + it.costPrice * it.unitsSold);
+        bars.add((label: periodLabels[i], rev: cRev, cost: cCost));
+      }
+    } else {
+      final totalSpanMs = math.max(
+        5,
+        range.end.millisecondsSinceEpoch - range.start.millisecondsSinceEpoch + 1,
+      );
+      final bucketMs = (totalSpanMs / 5).ceil();
+      for (int i = 0; i < 5; i++) {
+        final bStartMs = range.start.millisecondsSinceEpoch + i * bucketMs;
+        final bEndMs = i == 4
+            ? range.end.millisecondsSinceEpoch
+            : (bStartMs + bucketMs - 1);
+        final bStart = DateTime.fromMillisecondsSinceEpoch(bStartMs);
+        final label = selectedPeriod == 'Today'
+            ? '${bStart.hour.toString().padLeft(2, '0')}h'
+            : '${bStart.day}/${bStart.month}';
+        double bRev = 0;
+        double bCost = 0;
+        for (final tx in filteredTxns) {
+          final ms = tx.date.millisecondsSinceEpoch;
+          if (ms >= bStartMs && ms <= bEndMs) {
+            if (tx.type == MpesaTransactionType.received) {
+              bRev += tx.amount;
+            } else if (tx.type == MpesaTransactionType.sent ||
+                tx.type == MpesaTransactionType.paid) {
+              bCost += tx.amount;
+            }
+          }
+        }
+        bars.add((label: label, rev: bRev, cost: bCost));
+      }
     }
     final maxVal = bars.map((b) => b.rev + b.cost).fold<double>(0, math.max);
 
@@ -2146,20 +2337,26 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           unread: widget.unread,
           onBack: () => widget.go(AppScreen.home)),
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        InkWell(
-          onTap: _showPeriodPicker,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            child: Row(children: [
-              Text(selectedPeriod,
-                  style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w700)),
-              const SizedBox(width: 4),
-              const Icon(Icons.keyboard_arrow_down_rounded, color: kMuted),
-            ]),
+        Flexible(
+          child: InkWell(
+            onTap: _showPeriodPicker,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                  child: Text(_periodDisplayLabel(),
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.w700)),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.keyboard_arrow_down_rounded, color: kMuted),
+              ]),
+            ),
           ),
         ),
+        const SizedBox(width: 8),
         FilledButton.icon(
           onPressed: () =>
               _exportReport(totalRevenue, totalCost, totalUnitsSold),
@@ -2173,20 +2370,29 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       ]),
       const SizedBox(height: 15),
       Row(children: [
-        _stat('Total Spent', _fmt(totalCost),
-            '${profitMargin.toStringAsFixed(0)}% profit margin'),
+        _stat(
+            isAllTime ? 'Total Spent' : 'M-Pesa Outflow',
+            _fmt(displayCost),
+            '${displayMargin.toStringAsFixed(0)}% net margin'),
         const SizedBox(width: 12),
         _stat(
-            'Total Received', _fmt(totalRevenue), '$totalUnitsSold units sold'),
+            isAllTime ? 'Total Received' : 'M-Pesa Inflow',
+            _fmt(displayRevenue),
+            isAllTime
+                ? '$totalUnitsSold units sold'
+                : '${filteredTxns.length} M-Pesa txns'),
       ]),
       const SizedBox(height: 20),
-      _chart(bars, maxVal, totalRevenue, totalCost),
+      _chart(bars, maxVal, displayRevenue, displayCost),
       const SizedBox(height: 16),
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Business Insights',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          const Expanded(
+            child: Text('Business Insights',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          ),
           TextButton(
             onPressed: () => widget.go(AppScreen.stock),
             child: const Text('View All in Stock',
@@ -2202,7 +2408,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         physics: const NeverScrollableScrollPhysics(),
         mainAxisSpacing: 11,
         crossAxisSpacing: 11,
-        childAspectRatio: 1.5,
+        childAspectRatio: 1.28,
         children: [
           _insight(
               Icons.shopping_bag_outlined,
