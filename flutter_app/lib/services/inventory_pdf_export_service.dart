@@ -2,17 +2,26 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
+import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'api_service.dart';
 import 'db_service.dart';
 import 'stock_image_cache_service.dart';
 
 typedef PdfHttpImageFetcher = Future<Uint8List?> Function(String url);
+typedef PdfShareDelegate = Future<void> Function(
+  Uint8List bytes,
+  String filename,
+  String? subject,
+  String? text,
+);
 
 class InventoryPdfExportService {
   InventoryPdfExportService._();
@@ -20,8 +29,87 @@ class InventoryPdfExportService {
   static const int _maxRemoteImageBytes = 4 * 1024 * 1024;
   static const int _maxConcurrentImageLoads = 6;
   static const Duration _remoteImageTimeout = Duration(seconds: 4);
+  static const int _maxReportPages = 250;
 
-  /// Generates a strictly black-and-white stock report PDF including
+  @visibleForTesting
+  static PdfShareDelegate? debugShareOverride;
+
+  /// Normalizes punctuation and strips unsupported non-Latin-1 codepoints so
+  /// PDF Type1 fonts (Helvetica / Helvetica-Bold) render cleanly without errors.
+  @visibleForTesting
+  static String sanitizePdfText(String input, {int? maxLength}) {
+    if (input.isEmpty) return '';
+    final buffer = StringBuffer();
+    for (final rune in input.runes) {
+      switch (rune) {
+        case 0x00A0:
+        case 0x202F:
+          buffer.write(' ');
+          break;
+        case 0x2018:
+        case 0x2019:
+        case 0x201A:
+        case 0x2032:
+          buffer.write("'");
+          break;
+        case 0x201C:
+        case 0x201D:
+        case 0x201E:
+        case 0x2033:
+          buffer.write('"');
+          break;
+        case 0x2013:
+        case 0x2014:
+        case 0x2212:
+          buffer.write('-');
+          break;
+        case 0x2022:
+        case 0x2023:
+          buffer.write('*');
+          break;
+        case 0x2026:
+          buffer.write('...');
+          break;
+        case 0x00D7:
+          buffer.write('x');
+          break;
+        default:
+          if (rune == 0x000A || rune == 0x000D || rune == 0x0009) {
+            buffer.writeCharCode(rune);
+          } else if (rune >= 0x20 && rune <= 0x7E) {
+            buffer.writeCharCode(rune);
+          } else if (rune >= 0xA1 && rune <= 0xFF) {
+            buffer.writeCharCode(rune);
+          } else if (rune > 0xFF) {
+            // Skip supplemental emojis/symbols unsupported by Helvetica cleanly.
+            continue;
+          }
+      }
+    }
+    var normalized = buffer
+        .toString()
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+    if (maxLength != null && maxLength > 3 && normalized.length > maxLength) {
+      normalized = '${normalized.substring(0, maxLength - 3)}...';
+    }
+    return normalized;
+  }
+
+  static Future<pw.MemoryImage?> _loadMonochromeLogo() async {
+    try {
+      final logoRaw = (await rootBundle.load('assets/jengabiz_mark.png'))
+          .buffer
+          .asUint8List();
+      final logoBytes = toGrayscaleBytes(logoRaw, maxSize: 128) ?? logoRaw;
+      if (logoBytes.isEmpty) return null;
+      return pw.MemoryImage(logoBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Generates a strictly black-and-white stock/analytics report PDF including
   /// grayscale product thumbnails resolved from data URIs, local cache,
   /// backend stock image API, or HTTP(S) URLs.
   static Future<Uint8List> buildInventoryPdfBytes({
@@ -35,12 +123,10 @@ class InventoryPdfExportService {
     PdfHttpImageFetcher? httpImageFetcher,
     DateTime? createdAt,
     bool compress = true,
+    String reportTitle = 'STOCK REPORT',
+    String? periodLabel,
   }) async {
-    final logoRaw = (await rootBundle.load('assets/jengabiz_mark.png'))
-        .buffer
-        .asUint8List();
-    final logoBytes = toGrayscaleBytes(logoRaw, maxSize: 128) ?? logoRaw;
-    final logo = pw.MemoryImage(logoBytes);
+    final logo = await _loadMonochromeLogo();
 
     final resolvedOwnerId = ownerId ??
         JengaDB.instance.currentUser?.id ??
@@ -56,6 +142,14 @@ class InventoryPdfExportService {
 
     final reportTime = createdAt ?? DateTime.now();
     final document = pw.Document(compress: compress);
+    final safeShopName = sanitizePdfText(shopName, maxLength: 96);
+    final safeReportTitle = sanitizePdfText(
+      reportTitle.isEmpty ? 'STOCK REPORT' : reportTitle,
+      maxLength: 48,
+    );
+    final safePeriod = periodLabel == null
+        ? ''
+        : sanitizePdfText(periodLabel, maxLength: 48);
     final totalOnHand =
         items.fold<int>(0, (sum, item) => sum + item.stockRemaining);
     final lowStockCount =
@@ -65,6 +159,7 @@ class InventoryPdfExportService {
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(24),
+        maxPages: _maxReportPages,
         header: (context) => pw.Container(
           padding: const pw.EdgeInsets.only(bottom: 10),
           decoration: const pw.BoxDecoration(
@@ -75,7 +170,26 @@ class InventoryPdfExportService {
           child: pw.Row(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Image(logo, width: 44, height: 44, fit: pw.BoxFit.contain),
+              if (logo != null)
+                pw.Image(logo, width: 44, height: 44, fit: pw.BoxFit.contain)
+              else
+                pw.Container(
+                  width: 44,
+                  height: 44,
+                  alignment: pw.Alignment.center,
+                  decoration: pw.BoxDecoration(
+                    color: PdfColors.black,
+                    borderRadius: pw.BorderRadius.circular(6),
+                  ),
+                  child: pw.Text(
+                    'JB',
+                    style: pw.TextStyle(
+                      fontSize: 16,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.white,
+                    ),
+                  ),
+                ),
               pw.SizedBox(width: 12),
               pw.Expanded(
                 child: pw.Column(
@@ -90,9 +204,9 @@ class InventoryPdfExportService {
                       ),
                     ),
                     pw.Text(
-                      shopName.isEmpty
+                      safeShopName.isEmpty
                           ? 'Stock and Inventory Report'
-                          : shopName,
+                          : safeShopName,
                       style: const pw.TextStyle(
                         fontSize: 11,
                         color: PdfColors.grey800,
@@ -105,7 +219,7 @@ class InventoryPdfExportService {
                 crossAxisAlignment: pw.CrossAxisAlignment.end,
                 children: [
                   pw.Text(
-                    'STOCK REPORT',
+                    safeReportTitle.isEmpty ? 'STOCK REPORT' : safeReportTitle,
                     style: pw.TextStyle(
                       fontSize: 10,
                       fontWeight: pw.FontWeight.bold,
@@ -113,7 +227,9 @@ class InventoryPdfExportService {
                     ),
                   ),
                   pw.Text(
-                    _dateLabel(reportTime),
+                    safePeriod.isEmpty
+                        ? _dateLabel(reportTime)
+                        : '$safePeriod  |  ${_dateLabel(reportTime)}',
                     style: const pw.TextStyle(
                       fontSize: 8,
                       color: PdfColors.grey700,
@@ -236,6 +352,8 @@ class InventoryPdfExportService {
     String? ownerId,
     JengaApiService? apiService,
     PdfHttpImageFetcher? httpImageFetcher,
+    String reportTitle = 'STOCK REPORT',
+    String? periodLabel,
   }) async {
     final createdAt = DateTime.now();
     final bytes = await buildInventoryPdfBytes(
@@ -248,10 +366,130 @@ class InventoryPdfExportService {
       apiService: apiService,
       httpImageFetcher: httpImageFetcher,
       createdAt: createdAt,
+      reportTitle: reportTitle,
+      periodLabel: periodLabel,
     );
     final date =
         '${createdAt.year}${createdAt.month.toString().padLeft(2, '0')}${createdAt.day.toString().padLeft(2, '0')}';
-    await Printing.sharePdf(bytes: bytes, filename: 'jengabiz-stock-$date.pdf');
+    final prefix =
+        reportTitle.toLowerCase().contains('analytic') ? 'analytics' : 'stock';
+    final filename = 'jengabiz-$prefix-$date.pdf';
+    final safeShop = sanitizePdfText(shopName, maxLength: 64);
+    final subject = safeShop.isEmpty
+        ? 'JengaBiz $reportTitle ($date)'
+        : '$safeShop - JengaBiz $reportTitle ($date)';
+    final periodNote = periodLabel == null || periodLabel.trim().isEmpty
+        ? ''
+        : ' (${sanitizePdfText(periodLabel)})';
+    final shareText = 'JengaBiz $reportTitle$periodNote - ${items.length} products.';
+
+    if (debugShareOverride != null) {
+      await debugShareOverride!(bytes, filename, subject, shareText);
+      return;
+    }
+
+    await _sharePdfBytes(
+      bytes: bytes,
+      filename: filename,
+      subject: subject,
+      text: shareText,
+    );
+  }
+
+  static Future<Directory> _resolveExportDirectory() async {
+    Directory? base;
+    try {
+      base = await getTemporaryDirectory();
+    } catch (_) {}
+    if (base == null) {
+      try {
+        base = await getApplicationDocumentsDirectory();
+      } catch (_) {}
+    }
+    base ??= Directory.systemTemp;
+    final dir = Directory('${base.path}${Platform.pathSeparator}jengabiz_reports');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  static Future<void> _pruneOldExports(Directory dir) async {
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _sharePdfBytes({
+    required Uint8List bytes,
+    required String filename,
+    required String subject,
+    required String text,
+  }) async {
+    if (bytes.isEmpty) {
+      throw StateError('Generated PDF document is empty.');
+    }
+
+    File? exportFile;
+    Object? sharePlusError;
+    try {
+      final exportDir = await _resolveExportDirectory();
+      await _pruneOldExports(exportDir);
+      exportFile = File(
+        '${exportDir.path}${Platform.pathSeparator}$filename',
+      );
+      await exportFile.writeAsBytes(bytes, flush: true);
+
+      final result = await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile(
+              exportFile.path,
+              mimeType: 'application/pdf',
+              name: filename,
+            ),
+          ],
+          subject: subject,
+          text: text,
+          title: subject,
+        ),
+      );
+      if (result.status != ShareResultStatus.unavailable) {
+        return;
+      }
+    } catch (e) {
+      sharePlusError = e;
+    }
+
+    try {
+      final shared = await Printing.sharePdf(
+        bytes: bytes,
+        filename: filename,
+        subject: subject,
+        body: text,
+      );
+      if (shared) return;
+    } catch (_) {}
+
+    try {
+      final printed = await Printing.layoutPdf(
+        onLayout: (_) async => bytes,
+        name: filename,
+      );
+      if (printed) return;
+    } catch (_) {}
+
+    if (sharePlusError != null) {
+      throw sharePlusError;
+    }
+    throw StateError('No system share or print handler was available.');
   }
 
   /// Decodes raw image bytes, resizes them cleanly, and converts all pixels
@@ -354,7 +592,8 @@ class InventoryPdfExportService {
         } catch (_) {}
       }
       try {
-        final remote = await apiService.fetchStockImage(itemId);
+        final remote =
+            await apiService.fetchStockImage(itemId).timeout(_remoteImageTimeout);
         if (remote != null && remote.isNotEmpty) {
           if (ownerId.isNotEmpty) {
             try {
@@ -473,10 +712,10 @@ class InventoryPdfExportService {
                     ),
                   ),
           ),
-          _bodyCell(item.id),
-          _bodyCell(item.name, bold: true),
-          _bodyCell(item.category),
-          _bodyCell(item.sku),
+          _bodyCell(sanitizePdfText(item.id, maxLength: 36)),
+          _bodyCell(sanitizePdfText(item.name, maxLength: 80), bold: true),
+          _bodyCell(sanitizePdfText(item.category, maxLength: 40)),
+          _bodyCell(sanitizePdfText(item.sku, maxLength: 40)),
           _bodyCell(_money(item.costPrice), align: pw.TextAlign.right),
           _bodyCell(_money(item.price), align: pw.TextAlign.right),
           _bodyCell('${item.stockRemaining}', align: pw.TextAlign.right),

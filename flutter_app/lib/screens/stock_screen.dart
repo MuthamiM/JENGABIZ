@@ -378,9 +378,18 @@ class _StockScreenState extends State<StockScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.picture_as_pdf_outlined, color: kBlue),
+            icon: _exportingPdf
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: kBlue,
+                    ),
+                  )
+                : const Icon(Icons.picture_as_pdf_outlined, color: kBlue),
             tooltip: 'Export stock PDF',
-            onPressed: _exportStockPdf,
+            onPressed: _exportingPdf ? null : _exportStockPdf,
           ),
           IconButton(
             icon: const Icon(Icons.add_box_outlined, color: kBlue),

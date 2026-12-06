@@ -1858,6 +1858,7 @@ class AnalyticsScreen extends StatefulWidget {
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
   String selectedPeriod = 'All Time';
   DateTimeRange? _customRange;
+  bool _exportingPdf = false;
   static const periods = [
     'All Time',
     'Today',
@@ -2026,7 +2027,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
-  Future<void> _exportReport(double revenue, double cost, int units) async {
+  Future<void> _exportReport(
+    double revenue,
+    double cost,
+    int units, {
+    String? periodLabel,
+  }) async {
+    if (_exportingPdf) return;
+    setState(() => _exportingPdf = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
       final db = JengaDB.instance;
@@ -2037,13 +2045,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         cost: cost,
         unitsSold: units,
         ownerId: db.currentUser?.id ?? db.inventoryOwnerId,
+        reportTitle: 'ANALYTICS REPORT',
+        periodLabel: periodLabel,
       );
     } catch (_) {
       if (!mounted || !messenger.mounted) return;
       messenger.showSnackBar(
         const SnackBar(
-            content: Text('Could not export the stock PDF. Please try again.')),
+            content: Text('Could not export the analytics PDF. Please try again.')),
       );
+    } finally {
+      if (mounted) setState(() => _exportingPdf = false);
     }
   }
 
@@ -2358,10 +2370,28 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         ),
         const SizedBox(width: 8),
         FilledButton.icon(
-          onPressed: () =>
-              _exportReport(totalRevenue, totalCost, totalUnitsSold),
-          icon: const Icon(Icons.download_rounded, size: 18),
-          label: const Text('Export', style: TextStyle(fontSize: 12)),
+          onPressed: _exportingPdf
+              ? null
+              : () => _exportReport(
+                    displayRevenue,
+                    displayCost,
+                    totalUnitsSold,
+                    periodLabel: _periodDisplayLabel(),
+                  ),
+          icon: _exportingPdf
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.download_rounded, size: 18),
+          label: Text(
+            _exportingPdf ? 'Exporting...' : 'Export',
+            style: const TextStyle(fontSize: 12),
+          ),
           style: FilledButton.styleFrom(
               backgroundColor: kPurple,
               shape: const StadiumBorder(),
@@ -3544,30 +3574,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           color: Colors.white,
           child: Column(
             children: [
-              _row(
-                Icons.inventory_2_outlined,
-                const Color(0xFFE8EEF8),
-                kBlue,
-                'Manage Stock & Inventory (${items.length} Items)',
-                () => widget.go(AppScreen.stock),
-              ),
-              const Divider(height: 1, indent: 68, color: Color(0xFFF1F3F9)),
-              _row(
-                Icons.calculate_outlined,
-                const Color(0xFFFFF0DC),
-                const Color(0xFFE65100),
-                'Business & Tax Calculator',
-                () => widget.go(AppScreen.calculator),
-              ),
-              const Divider(height: 1, indent: 68, color: Color(0xFFF1F3F9)),
-              _row(
-                Icons.bar_chart_rounded,
-                const Color(0xFFDFF6F4),
-                const Color(0xFF246A70),
-                'Business Analytics',
-                () => widget.go(AppScreen.analytics),
-              ),
-              const Divider(height: 1, indent: 68, color: Color(0xFFF1F3F9)),
               _row(
                 Icons.notifications_none_rounded,
                 kTintPurple,

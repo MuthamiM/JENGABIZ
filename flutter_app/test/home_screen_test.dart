@@ -5,6 +5,7 @@ import 'package:duka_ledger/main.dart';
 import 'package:duka_ledger/screens/stock_screen.dart';
 import 'package:duka_ledger/services/api_service.dart';
 import 'package:duka_ledger/services/db_service.dart';
+import 'package:duka_ledger/services/inventory_pdf_export_service.dart';
 import 'package:duka_ledger/services/mpesa_sms_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -605,6 +606,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('M-PESA SMS sync'), findsNothing);
+    expect(find.textContaining('Manage Stock & Inventory'), findsNothing);
+    expect(find.text('Business & Tax Calculator'), findsNothing);
+    expect(find.text('Business Analytics'), findsNothing);
+    expect(find.text('Notifications'), findsOneWidget);
     expect(find.text('Push notifications'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -687,6 +692,83 @@ void main() {
     expect(find.text('Last 7 Days'), findsOneWidget);
     expect(find.text('2 M-Pesa txns'), findsOneWidget);
     expect(find.text('KES 4.0K'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('analytics and stock screens export valid PDFs via share pipeline',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(() {
+      InventoryPdfExportService.debugShareOverride = null;
+    });
+
+    final exportedFilenames = <String>[];
+    final exportedHeaders = <String>[];
+    InventoryPdfExportService.debugShareOverride =
+        (bytes, filename, subject, text) async {
+      exportedFilenames.add(filename);
+      exportedHeaders.add(utf8.decode(bytes.sublist(0, 5)));
+    };
+
+    final db = JengaDB.instance;
+    db.currentUser = JengaUser(
+      id: 'qa-export',
+      name: 'QA User',
+      shopName: 'Export Shop',
+      phone: '',
+      email: 'export@example.com',
+      createdAt: DateTime.now().toIso8601String(),
+    );
+    db.items = [
+      StockItem(
+        id: 'exp-1',
+        name: 'Cooking Oil',
+        category: 'Food',
+        price: 350,
+        costPrice: 280,
+        stockRemaining: 10,
+        unitsSold: 4,
+        sku: 'OIL-1',
+        imageUrl: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AnalyticsScreen(go: (_) {}, unread: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StockScreen(
+          onBack: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Export stock PDF'));
+    await tester.pumpAndSettle();
+
+    expect(exportedFilenames, hasLength(2));
+    expect(
+      exportedFilenames[0],
+      matches(RegExp(r'^jengabiz-analytics-\d{8}\.pdf$')),
+    );
+    expect(
+      exportedFilenames[1],
+      matches(RegExp(r'^jengabiz-stock-\d{8}\.pdf$')),
+    );
+    expect(exportedHeaders, ['%PDF-', '%PDF-']);
     expect(tester.takeException(), isNull);
   });
 }

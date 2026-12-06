@@ -165,4 +165,78 @@ void main() {
       expect((g - b).abs(), lessThan(1e-4));
     }
   });
+
+  test('sanitizes Unicode text, handles large catalogs, and shares stock/analytics PDFs',
+      () async {
+    addTearDown(() {
+      InventoryPdfExportService.debugShareOverride = null;
+    });
+
+    expect(
+      InventoryPdfExportService.sanitizePdfText(
+        '“Jenga’s — Store” 🚀  Tea\u00A0Bags • Extra',
+      ),
+      '"Jenga\'s - Store" Tea Bags * Extra',
+    );
+
+    final manyItems = List<StockItem>.generate(
+      220,
+      (i) => StockItem(
+        id: 'it_${i.toString().padLeft(3, '0')}',
+        name: 'Product #${i + 1} — Grade “A” 😊',
+        category: 'General',
+        price: 150 + i.toDouble(),
+        costPrice: 100 + i.toDouble(),
+        stockRemaining: 10,
+        unitsSold: 3,
+        sku: 'SKU-$i',
+        imageUrl: 'https://example.com/missing-$i.png',
+      ),
+    );
+
+    String? capturedFilename;
+    String? capturedSubject;
+    String? capturedText;
+    Uint8List? capturedBytes;
+
+    InventoryPdfExportService.debugShareOverride =
+        (bytes, filename, subject, text) async {
+      capturedBytes = bytes;
+      capturedFilename = filename;
+      capturedSubject = subject;
+      capturedText = text;
+    };
+
+    await InventoryPdfExportService.shareInventory(
+      items: manyItems,
+      shopName: 'ProyectTec — Nairobi 🚀',
+      revenue: 55000,
+      cost: 32000,
+      unitsSold: 660,
+      httpImageFetcher: (_) async => throw Exception('offline'),
+      reportTitle: 'ANALYTICS REPORT',
+      periodLabel: 'Last 7 Days',
+    );
+
+    expect(capturedBytes, isNotNull);
+    expect(utf8.decode(capturedBytes!.sublist(0, 5)), '%PDF-');
+    expect(capturedFilename, matches(RegExp(r'^jengabiz-analytics-\d{8}\.pdf$')));
+    expect(capturedSubject, contains('ProyectTec - Nairobi'));
+    expect(capturedSubject, contains('ANALYTICS REPORT'));
+    expect(capturedText, contains('Last 7 Days'));
+    expect(capturedText, contains('220 products'));
+
+    await InventoryPdfExportService.shareInventory(
+      items: const [],
+      shopName: '',
+      revenue: 0,
+      cost: 0,
+      unitsSold: 0,
+    );
+
+    expect(capturedBytes, isNotNull);
+    expect(utf8.decode(capturedBytes!.sublist(0, 5)), '%PDF-');
+    expect(capturedFilename, matches(RegExp(r'^jengabiz-stock-\d{8}\.pdf$')));
+    expect(capturedText, contains('0 products'));
+  });
 }

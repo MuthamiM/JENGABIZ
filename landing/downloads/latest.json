@@ -1,11 +1,11 @@
 {
-  "version_name": "1.1.32",
-  "version_code": 43,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.32/JengaBiz-1.1.32.apk",
-  "sha256": "8bdb7b008b8022eeeffb8b9623f221f93f84394db3d5a496a3177839519a7c2f",
+  "version_name": "1.1.33",
+  "version_code": 44,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.33/JengaBiz-1.1.33.apk",
+  "sha256": "e151fdf3e1912f2ea02ffae93b40354a55c13105cd2494ee8eb6584068c1c381",
   "release_notes": [
-    "Updated Business Analytics with live date range filters (Today, Last 7 Days, This Month, This Quarter, This Year, All Time, and Custom Range) filtering M-Pesa inflows and outflows.",
-    "Includes encrypted local storage, signed backend synchronization, and TLS certificate pinning.",
-    "Fixed Analytics screen layout responsiveness on compact screens."
+    "Fixed PDF export in both Business Analytics and Stock & Inventory with reliable Android share sheet delivery, Unicode text sanitization, and multi-page support.",
+    "Added active period context and export progress feedback in Business Analytics and Stock screens.",
+    "Simplified Profile navigation by removing redundant Stock, Calculator, and Business Analytics shortcut rows."
   ]
 }
