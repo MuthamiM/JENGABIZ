@@ -1579,5 +1579,84 @@ test('install tracking preserves UNREGISTERED uninstall signals and supports liv
   });
 });
 
+test('stock images recover from TeleDrive files and image/jpg uploads succeed', async () => {
+  const uploadsDir = mkdtempSync(join(tmpdir(), 'jengabiz-teledrive-recover-'));
+  const database = new DatabaseSync(':memory:');
+  const jpegBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9,
+  ]);
+  try {
+    await withService({
+      apiKey: 'test-key',
+      fromEmail: 'verify@example.com',
+      hashSecret: 'test-hash-secret',
+      profileUploadsDir: uploadsDir,
+      database,
+      makeOtp: () => '445566',
+      sendEmail: async () => {},
+    }, async (baseUrl) => {
+      await post(baseUrl, '/email-auth/request-otp', { email: 'merchant-img@example.com' });
+      const verify = await post(baseUrl, '/email-auth/verify-otp', {
+        email: 'merchant-img@example.com',
+        otp: '445566',
+      });
+      const reg = await post(baseUrl, '/email-auth/register', {
+        email: 'merchant-img@example.com',
+        verificationToken: verify.body.verificationToken,
+        name: 'Musa Test',
+        shopName: 'Musa Shop',
+        phone: '+254700000123',
+        password: 'password123',
+        items: [{
+          id: 'item_teledrive_1',
+          name: 'HP EliteBook',
+          category: 'Electronics',
+          price: 45000,
+          costPrice: 32000,
+          stockRemaining: 5,
+          unitsSold: 2,
+          sku: 'HP-1',
+          imageUrl: '',
+          reorderLevel: 2,
+        }],
+      });
+      assert.equal(reg.status, 201);
+      const token = reg.body.sessionToken;
+      const accountId = reg.body.user.id;
+
+      // Upload JPEG bytes using image/jpg alias
+      const upload = await request(baseUrl, '/email-auth/stock/images/item_teledrive_1', {
+        method: 'PUT',
+        token,
+        payload: {
+          mimeType: 'image/jpg',
+          imageBase64: jpegBytes.toString('base64'),
+        },
+      });
+      assert.equal(upload.status, 200);
+      assert.equal(upload.body.imageUrl, 'stock-image:item_teledrive_1');
+
+      // Delete DB stock_images row and simulate missing imageUrl on stock_items while TeleDrive still holds file
+      database.prepare('DELETE FROM stock_images WHERE account_id = ?').run(accountId);
+      const itemsResp = await request(baseUrl, '/email-auth/stock/items', { token });
+      assert.equal(itemsResp.status, 200);
+      assert.equal(itemsResp.body.items[0].imageUrl, 'stock-image:item_teledrive_1');
+
+      // Fetch image endpoint recovers directly from TeleDrive and serves JPEG
+      const res = await fetch(`${baseUrl}/email-auth/stock/images/item_teledrive_1`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'image/jpeg');
+      const fetchedBytes = Buffer.from(await res.arrayBuffer());
+      assert.deepEqual(fetchedBytes, jpegBytes);
+    });
+  } finally {
+    database.close();
+    rmSync(uploadsDir, { recursive: true, force: true });
+  }
+});
+
 
 

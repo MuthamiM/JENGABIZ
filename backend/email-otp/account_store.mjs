@@ -40,6 +40,33 @@ const IMAGE_EXTENSIONS = {
   'image/png': 'png',
   'image/webp': 'webp',
 };
+const EXTENSION_MIME_TYPES = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+};
+
+function detectImageMimeType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 3) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 const KENYAN_COUNTIES = [
   'Mombasa', 'Kwale', 'Kilifi', 'Tana River', 'Lamu', 'Taita-Taveta',
   'Garissa', 'Wajir', 'Mandera', 'Marsabit', 'Isiolo', 'Meru',
@@ -634,6 +661,57 @@ export function createAccountStore(db, {
       return null;
     }
     return candidate;
+  }
+
+  function listTeleDriveStockFilenames(accountId) {
+    if (!resolvedUploadsDir || !SAFE_ACCOUNT_ID.test(accountId)) return [];
+    const stocksDir = safeUploadPath(join(accountId, 'stocks'));
+    if (!stocksDir || !existsSync(stocksDir)) return [];
+    try {
+      return readdirSync(stocksDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+        .map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+  }
+
+  function matchTeleDriveStockFilename(fileName, itemId) {
+    if (!fileName || typeof itemId !== 'string' || !itemId) return null;
+    const safeId = itemId.replace(/[^A-Za-z0-9_-]/g, '_');
+    const dot = fileName.lastIndexOf('.');
+    if (dot <= 0) return null;
+    const ext = fileName.slice(dot + 1).toLowerCase();
+    if (!Object.hasOwn(EXTENSION_MIME_TYPES, ext)) return null;
+    const stem = fileName.slice(0, dot);
+    if (stem === safeId || stem.endsWith(`-${safeId}`)) {
+      return EXTENSION_MIME_TYPES[ext];
+    }
+    return null;
+  }
+
+  function findTeleDriveStockImage(accountId, itemId) {
+    if (!resolvedUploadsDir || !SAFE_ACCOUNT_ID.test(accountId)) return null;
+    const names = listTeleDriveStockFilenames(accountId);
+    for (const fileName of names) {
+      const extMime = matchTeleDriveStockFilename(fileName, itemId);
+      if (!extMime) continue;
+      const relativePath = join(accountId, 'stocks', fileName);
+      const targetPath = safeUploadPath(relativePath);
+      if (!targetPath || !existsSync(targetPath)) continue;
+      try {
+        const diskData = readFileSync(targetPath);
+        if (!diskData || diskData.length === 0 || diskData.length > MAX_PROFILE_IMAGE_BYTES) {
+          continue;
+        }
+        return {
+          mimeType: detectImageMimeType(diskData) || extMime,
+          imageData: diskData,
+          storagePath: relativePath,
+        };
+      } catch {}
+    }
+    return null;
   }
 
   function removeEmptyAccountDir(accountId) {
@@ -1758,12 +1836,28 @@ export function createAccountStore(db, {
   }
 
   function listStock(accountId) {
-    return db.prepare(`
+    const items = db.prepare(`
       SELECT account_id, id, name, category, price, cost_price AS costPrice,
         stock_remaining AS stockRemaining, units_sold AS unitsSold,
         sku, image_url AS imageUrl, reorder_level AS reorderLevel, payload_ciphertext
       FROM stock_items WHERE account_id = ? ORDER BY rowid
     `).all(accountId).map(decryptStockRow);
+    const missingUrl = items.some((item) => !item.imageUrl);
+    if (!missingUrl) return items;
+    const storedImageIds = new Set(
+      db.prepare('SELECT item_id FROM stock_images WHERE account_id = ?').all(accountId).map((r) => r.item_id),
+    );
+    const teleDriveFiles = listTeleDriveStockFilenames(accountId);
+    return items.map((item) => {
+      if (item.imageUrl) return item;
+      const inDb = storedImageIds.has(item.id);
+      const inTeleDrive = !inDb && teleDriveFiles.some(
+        (fileName) => matchTeleDriveStockFilename(fileName, item.id) !== null,
+      );
+      return (inDb || inTeleDrive)
+        ? { ...item, imageUrl: `stock-image:${item.id}` }
+        : item;
+    });
   }
 
   function resolveOverviewWindow({ nowMs, range = '6m', from = '', to = '', months = null }) {
@@ -2363,6 +2457,14 @@ export function createAccountStore(db, {
               try { unlinkSync(diskPath); } catch {}
             }
           }
+          for (const fileName of listTeleDriveStockFilenames(accountId)) {
+            if (matchTeleDriveStockFilename(fileName, image.item_id) !== null) {
+              const diskPath = safeUploadPath(join(accountId, 'stocks', fileName));
+              if (diskPath && existsSync(diskPath)) {
+                try { unlinkSync(diskPath); } catch {}
+              }
+            }
+          }
           removeImage.run(accountId, image.item_id);
         }
       }
@@ -2453,6 +2555,35 @@ export function createAccountStore(db, {
         FROM stock_images WHERE account_id = ? AND item_id = ?
       `).get(accountId, itemId);
     }
+    if (!row && accountId && resolvedUploadsDir) {
+      const recovered = findTeleDriveStockImage(accountId, itemId);
+      if (recovered) {
+        try {
+          const itemExists = db.prepare(
+            'SELECT 1 AS found FROM stock_items WHERE account_id = ? AND id = ?',
+          ).get(accountId, itemId);
+          if (itemExists) {
+            const encryptedBlob = encryptBlob(
+              recovered.imageData,
+              `stock-image:${accountId}:${itemId}`,
+            );
+            db.prepare(`
+              INSERT INTO stock_images (account_id, item_id, mime_type, image_data, storage_path, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(account_id, item_id) DO UPDATE SET
+                mime_type = excluded.mime_type,
+                image_data = excluded.image_data,
+                storage_path = excluded.storage_path,
+                updated_at = excluded.updated_at
+            `).run(accountId, itemId, recovered.mimeType, encryptedBlob, recovered.storagePath, now());
+          }
+        } catch {}
+        return {
+          mimeType: recovered.mimeType,
+          imageData: recovered.imageData,
+        };
+      }
+    }
     if (!row && (!accountId || itemId.startsWith('sample_'))) {
       row = db.prepare(`
         SELECT account_id AS accountId, mime_type AS mimeType, image_data AS imageData, storage_path AS storagePath
@@ -2467,6 +2598,17 @@ export function createAccountStore(db, {
       : Buffer.alloc(0);
     let targetPath = row.storagePath ? safeUploadPath(row.storagePath) : null;
     if (resolvedUploadsDir) {
+      if ((!targetPath || !existsSync(targetPath)) && currentAccountId) {
+        const diskMatch = findTeleDriveStockImage(currentAccountId, itemId);
+        if (diskMatch) {
+          targetPath = safeUploadPath(diskMatch.storagePath);
+          if (row.storagePath !== diskMatch.storagePath) {
+            db.prepare('UPDATE stock_images SET storage_path = ? WHERE account_id = ? AND item_id = ?')
+              .run(diskMatch.storagePath, currentAccountId, itemId);
+            row.storagePath = diskMatch.storagePath;
+          }
+        }
+      }
       if (!targetPath && currentAccountId) {
         const itemRow = db.prepare(
           'SELECT account_id, id, name, payload_ciphertext FROM stock_items WHERE account_id = ? AND id = ?',
@@ -2510,7 +2652,7 @@ export function createAccountStore(db, {
     if (!finalData || finalData.length === 0) return null;
 
     return {
-      mimeType: row.mimeType,
+      mimeType: detectImageMimeType(finalData) || row.mimeType,
       imageData: finalData,
     };
   }

@@ -734,14 +734,19 @@ class JengaDB {
   }
 
   bool _prefetchingStockImages = false;
+  bool _prefetchPendingRerun = false;
 
   void prefetchStockImages() {
-    if (_prefetchingStockImages) return;
+    if (_prefetchingStockImages) {
+      _prefetchPendingRerun = true;
+      return;
+    }
     final owner = currentUser?.id ?? inventoryOwnerId ?? '';
     final api = JengaApiService.instance;
     final snapshot = List<StockItem>.from(items);
     if (snapshot.isEmpty) return;
     _prefetchingStockImages = true;
+    _prefetchPendingRerun = false;
 
     unawaited(() async {
       try {
@@ -781,6 +786,10 @@ class JengaDB {
         );
       } finally {
         _prefetchingStockImages = false;
+        if (_prefetchPendingRerun) {
+          _prefetchPendingRerun = false;
+          prefetchStockImages();
+        }
       }
     }());
   }

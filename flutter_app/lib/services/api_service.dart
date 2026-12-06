@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'cache_service.dart';
+import 'stock_image_cache_service.dart';
 
 typedef JsonPostTransport = Future<JengaApiResponse?> Function(
     Uri uri, Map<String, dynamic> payload);
@@ -569,7 +570,7 @@ class JengaApiService {
     HttpClient client,
     String itemId,
   ) async {
-    const timeout = Duration(seconds: 8);
+    const timeout = Duration(seconds: 15);
     try {
       final uri = Uri.parse(
         '$baseUrl/email-auth/stock/images/${Uri.encodeComponent(itemId)}',
@@ -588,9 +589,16 @@ class JengaApiService {
         await response.drain<void>();
         return null;
       }
-      final contentType = response.headers.contentType?.mimeType;
-      if (!const {'image/jpeg', 'image/png', 'image/webp'}
-          .contains(contentType)) {
+      final contentType = response.headers.contentType?.mimeType.toLowerCase();
+      if (contentType != null &&
+          contentType.isNotEmpty &&
+          !const {
+            'image/jpeg',
+            'image/jpg',
+            'image/png',
+            'image/webp',
+            'application/octet-stream',
+          }.contains(contentType)) {
         await response.drain<void>();
         return null;
       }
@@ -601,7 +609,10 @@ class JengaApiService {
         all.addAll(chunk);
         return all;
       }).timeout(timeout);
-      return bytes.isEmpty ? null : Uint8List.fromList(bytes);
+      if (bytes.isEmpty || StockImageCacheService.detectMimeType(bytes) == null) {
+        return null;
+      }
+      return Uint8List.fromList(bytes);
     } on SocketException {
       _markOffline();
       return null;

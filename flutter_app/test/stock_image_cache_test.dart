@@ -218,4 +218,70 @@ void main() {
     expect(find.byIcon(Icons.water_drop_rounded), findsOneWidget);
     expect(find.byIcon(Icons.router_rounded), findsOneWidget);
   });
+
+  test('detectMimeType and isSupportedImageBytes identify supported formats', () {
+    final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    final webp = Uint8List.fromList([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ]);
+    final bad = Uint8List.fromList([0x3C, 0x68, 0x74, 0x6D, 0x6C, 0x3E]);
+    expect(StockImageCacheService.detectMimeType(_samplePng), 'image/png');
+    expect(StockImageCacheService.detectMimeType(jpeg), 'image/jpeg');
+    expect(StockImageCacheService.detectMimeType(webp), 'image/webp');
+    expect(StockImageCacheService.detectMimeType(bad), isNull);
+    expect(StockImageCacheService.isSupportedImageBytes(bad), isFalse);
+  });
+
+  test('ensureCached keeps valid downloaded image in memory even if disk save throws',
+      () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => throw MissingPluginException('disk unavailable'),
+    );
+    StockImageCacheService.instance.resetDirectoryCacheForTesting();
+
+    final result = await StockImageCacheService.instance.ensureCached(
+      ownerId: 'usr_disk_err',
+      itemId: 'item_disk_err',
+      fetcher: () async => _samplePng,
+    );
+
+    expect(result, equals(_samplePng));
+    expect(
+      StockImageCacheService.instance
+          .peekMemory('usr_disk_err', 'item_disk_err'),
+      equals(_samplePng),
+    );
+  });
+
+  testWidgets('CachedStockImage renders image automatically when cache updates after initial failure',
+      (tester) async {
+    JengaApiService.instance.isOnline.value = true;
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: CachedStockImage(
+            imageUrl: 'stock-image:retry_item_01',
+            ownerId: 'usr_retry',
+            itemName: 'Laptop',
+            category: 'Electronics',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump();
+    expect(find.byType(Image), findsNothing);
+
+    await tester.runAsync(() => StockImageCacheService.instance
+        .saveImage('usr_retry', 'retry_item_01', _samplePng));
+    await tester.pump();
+
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byType(StockSampleArtwork), findsNothing);
+  });
 }

@@ -1736,12 +1736,15 @@ class HomeScreen extends StatelessWidget {
                   height: 52,
                   child: topItems[i].imageUrl.trim().isEmpty
                       ? StockSampleArtwork(
+                          key: ValueKey('home_sample:${topItems[i].id}'),
                           name: topItems[i].name,
                           category: topItems[i].category,
                           width: 52,
                           height: 52,
                         )
                       : CachedStockImage(
+                          key: ValueKey(
+                              'home_img:${topItems[i].id}:${topItems[i].imageUrl}'),
                           imageUrl: topItems[i].imageUrl,
                           ownerId: user?.id ?? JengaDB.instance.inventoryOwnerId,
                           itemName: topItems[i].name,

@@ -99,10 +99,11 @@ async function readJson(request, limit = MAX_BODY_BYTES) {
 }
 
 function parseUploadedImage(payload) {
-  const mimeType = payload?.mimeType;
-  const encoded = payload?.imageBase64;
+  const rawMime = typeof payload?.mimeType === 'string' ? payload.mimeType.trim().toLowerCase() : '';
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const encoded = typeof payload?.imageBase64 === 'string' ? payload.imageBase64.trim() : '';
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType) ||
-      typeof encoded !== 'string' || encoded.length > 1_400_000 ||
+      !encoded || encoded.length > 1_400_000 ||
       encoded.length % 4 !== 0 ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
     return null;

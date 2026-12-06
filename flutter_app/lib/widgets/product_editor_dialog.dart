@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/db_service.dart';
+import '../services/stock_image_cache_service.dart';
 import 'cached_stock_image.dart';
 
 class ProductEditorDialog extends StatefulWidget {
@@ -95,7 +96,8 @@ class _ProductEditorDialogState extends State<ProductEditorDialog> {
         _showMessage('Choose a photo under 1 MB and try again.');
         return;
       }
-      final mimeType = _mimeType(picked);
+      final mimeType =
+          StockImageCacheService.detectMimeType(bytes) ?? _mimeType(picked);
       if (mimeType == null) {
         _showMessage('Choose a JPEG, PNG, or WebP photo.');
         return;

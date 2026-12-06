@@ -34,7 +34,14 @@ class _StockScreenState extends State<StockScreen> {
   void initState() {
     super.initState();
     _applyInitialFocus();
+    JengaDB.instance.inventoryRevision.addListener(_onInventoryRevisionChanged);
     _syncInventoryOnOpen();
+  }
+
+  void _onInventoryRevisionChanged() {
+    if (!mounted) return;
+    JengaDB.instance.prefetchStockImages();
+    setState(() {});
   }
 
   void _applyInitialFocus() {
@@ -77,6 +84,8 @@ class _StockScreenState extends State<StockScreen> {
 
   @override
   void dispose() {
+    JengaDB.instance.inventoryRevision
+        .removeListener(_onInventoryRevisionChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -868,6 +877,7 @@ class _StockScreenState extends State<StockScreen> {
   Widget _stockPhoto(StockItem item) {
     if (item.imageUrl.trim().isEmpty) {
       return StockSampleArtwork(
+        key: ValueKey('sample:${item.id}'),
         name: item.name,
         category: item.category,
         width: 64,
@@ -875,6 +885,7 @@ class _StockScreenState extends State<StockScreen> {
       );
     }
     return CachedStockImage(
+      key: ValueKey('img:${item.id}:${item.imageUrl}'),
       imageUrl: item.imageUrl,
       ownerId: JengaDB.instance.currentUser?.id ??
           JengaDB.instance.inventoryOwnerId,

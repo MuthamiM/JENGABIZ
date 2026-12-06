@@ -350,13 +350,22 @@ class CachedStockImage extends StatefulWidget {
 
 class _CachedStockImageState extends State<CachedStockImage> {
   static final Map<String, DateTime> _recentFailureByKey = {};
-  static const Duration _retryCooldown = Duration(seconds: 1);
+  static const Duration _retryCooldown = Duration(seconds: 2);
+  static const int _maxAutoRetries = 2;
 
   File? _cachedFile;
   Uint8List? _memoryBytes;
   int _loadGeneration = 0;
+  int _autoRetryCount = 0;
   bool _finishedInitialLoad = false;
   Timer? _shimmerCapTimer;
+  Timer? _retryTimer;
+
+  String? _scopedKey(String ownerId, String? cacheKey) {
+    if (cacheKey == null) return null;
+    final trimmed = ownerId.trim();
+    return trimmed.isEmpty ? cacheKey : '$trimmed:$cacheKey';
+  }
 
   @override
   void initState() {
@@ -372,6 +381,8 @@ class _CachedStockImageState extends State<CachedStockImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.imageUrl != widget.imageUrl ||
         oldWidget.ownerId != widget.ownerId) {
+      _retryTimer?.cancel();
+      _autoRetryCount = 0;
       _cachedFile = null;
       _memoryBytes = null;
       _finishedInitialLoad = false;
@@ -383,6 +394,7 @@ class _CachedStockImageState extends State<CachedStockImage> {
   @override
   void dispose() {
     _shimmerCapTimer?.cancel();
+    _retryTimer?.cancel();
     JengaApiService.instance.isOnline.removeListener(_onConnectivityChanged);
     StockImageCacheService.instance.revision.removeListener(_onCacheUpdated);
     super.dispose();
@@ -392,7 +404,12 @@ class _CachedStockImageState extends State<CachedStockImage> {
     if (JengaApiService.instance.isOnline.value &&
         _cachedFile == null &&
         _memoryBytes == null) {
-      _recentFailureByKey.clear();
+      _retryTimer?.cancel();
+      _autoRetryCount = 0;
+      final scoped = _scopedKey(widget.ownerId ?? '', _cacheItemKey);
+      if (scoped != null) {
+        _recentFailureByKey.remove(scoped);
+      }
       _loadLocalOrRemoteImage();
     }
   }
@@ -405,6 +422,7 @@ class _CachedStockImageState extends State<CachedStockImage> {
     final mem = StockImageCacheService.instance.peekMemory(ownerId, key);
     if (mem != null) {
       _shimmerCapTimer?.cancel();
+      _retryTimer?.cancel();
       setState(() {
         _memoryBytes = mem;
         _finishedInitialLoad = true;
@@ -496,7 +514,8 @@ class _CachedStockImageState extends State<CachedStockImage> {
         return;
       }
 
-      final failedAt = _recentFailureByKey[cacheKey];
+      final scopedKey = _scopedKey(ownerId, cacheKey) ?? cacheKey;
+      final failedAt = _recentFailureByKey[scopedKey];
       if (failedAt != null &&
           DateTime.now().difference(failedAt) < _retryCooldown) {
         if (mounted && generation == _loadGeneration) {
@@ -524,14 +543,31 @@ class _CachedStockImageState extends State<CachedStockImage> {
       if (!mounted || generation != _loadGeneration) return;
 
       if (bytes == null || bytes.isEmpty) {
-        _recentFailureByKey[cacheKey] = DateTime.now();
+        _recentFailureByKey[scopedKey] = DateTime.now();
         if (mounted && generation == _loadGeneration) {
           setState(() => _finishedInitialLoad = true);
+          if (localFile == null &&
+              JengaApiService.instance.isOnline.value &&
+              _autoRetryCount < _maxAutoRetries) {
+            _autoRetryCount++;
+            _retryTimer?.cancel();
+            _retryTimer = Timer(_retryCooldown, () {
+              if (mounted &&
+                  generation == _loadGeneration &&
+                  _memoryBytes == null &&
+                  _cachedFile == null) {
+                _recentFailureByKey.remove(scopedKey);
+                _loadLocalOrRemoteImage();
+              }
+            });
+          }
         }
         return;
       }
 
-      _recentFailureByKey.remove(cacheKey);
+      _recentFailureByKey.remove(scopedKey);
+      _retryTimer?.cancel();
+      _autoRetryCount = 0;
       _shimmerCapTimer?.cancel();
       setState(() {
         _memoryBytes = bytes;

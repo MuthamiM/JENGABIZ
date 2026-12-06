@@ -23,6 +23,50 @@ class StockImageCacheService {
   int _writeCounter = 0;
   String? _cachedImagesDirPath;
 
+  static String? detectMimeType(List<int> bytes) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    return null;
+  }
+
+  static bool isSupportedImageBytes(List<int> bytes) {
+    if (detectMimeType(bytes) != null) return true;
+    // Allow GIF for external remote URLs.
+    return bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38 &&
+        (bytes[4] == 0x37 || bytes[4] == 0x39) &&
+        bytes[5] == 0x61;
+  }
+
   static String? itemKeyForUrl(String imageUrl) {
     if (imageUrl.startsWith('stock-image:')) {
       final id = imageUrl.substring('stock-image:'.length);
@@ -87,7 +131,9 @@ class StockImageCacheService {
       if (!await imageDirectory.exists()) {
         await imageDirectory.create(recursive: true);
       }
-      await SecureLocalVault.instance.enforcePrivatePermissions(imageDirectory);
+      await SecureLocalVault.instance
+          .enforcePrivatePermissions(imageDirectory)
+          .catchError((_) {});
       _cachedImagesDirPath = imagesDirPath;
     }
     final key =
@@ -100,11 +146,13 @@ class StockImageCacheService {
     String ownerId,
     String itemId,
   ) async {
-    final file = await _fileFor(ownerId, itemId);
-    if (!await file.exists()) return null;
     try {
+      final file = await _fileFor(ownerId, itemId);
+      if (!await file.exists()) return null;
       final bytes = await file.readAsBytes();
-      if (bytes.isNotEmpty && bytes.length <= _maxDiskImageBytes) {
+      if (bytes.isNotEmpty &&
+          bytes.length <= _maxDiskImageBytes &&
+          isSupportedImageBytes(bytes)) {
         if (!_memory.containsKey(memoryKey)) {
           _remember(ownerId, itemId, bytes);
         }
@@ -145,7 +193,9 @@ class StockImageCacheService {
         await temporary.writeAsBytes(data, flush: true);
         if (await target.exists()) await target.delete();
         final saved = await temporary.rename(target.path);
-        await SecureLocalVault.instance.enforcePrivatePermissions(saved);
+        await SecureLocalVault.instance
+            .enforcePrivatePermissions(saved)
+            .catchError((_) {});
         return saved;
       } catch (_) {
         try {
@@ -234,8 +284,16 @@ class StockImageCacheService {
         } catch (_) {}
       }
       final remoteBytes = await fetcher();
-      if (remoteBytes != null && remoteBytes.isNotEmpty) {
-        await saveImage(ownerId, itemId, remoteBytes);
+      if (remoteBytes != null &&
+          remoteBytes.isNotEmpty &&
+          isSupportedImageBytes(remoteBytes)) {
+        _remember(ownerId, itemId, remoteBytes);
+        try {
+          await saveImage(ownerId, itemId, remoteBytes);
+        } catch (_) {
+          // Keep downloaded image available in memory even if disk write fails.
+          revision.value++;
+        }
         return remoteBytes;
       }
       return null;
