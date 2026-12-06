@@ -41,10 +41,20 @@ const ADMIN_READ_PATHS = new Set([
 const ADMIN_LOGIN_PATH = '/email-auth/admin/login';
 const ADMIN_ME_PATH = '/email-auth/admin/me';
 const ADMIN_LOGOUT_PATH = '/email-auth/admin/logout';
+const ADMIN_CHECK_INSTALLS_PATH = '/email-auth/admin/check-installs';
 
 function isAdminRoute(path) {
-  return ADMIN_READ_PATHS.has(path) || path === ADMIN_ME_PATH || path === ADMIN_LOGOUT_PATH ||
+  return ADMIN_READ_PATHS.has(path) || path === ADMIN_ME_PATH ||
+    path === ADMIN_LOGOUT_PATH || path === ADMIN_CHECK_INSTALLS_PATH ||
     /^\/email-auth\/admin\/users\/[A-Za-z0-9_-]{1,128}(?:\/status)?$/.test(path);
+}
+
+function isFcmUnregisteredError(error) {
+  if (error?.statusCode === 404) return true;
+  const details = error?.response?.error?.details;
+  return Array.isArray(details) && details.some(
+    (detail) => detail?.errorCode === 'UNREGISTERED',
+  );
 }
 
 function toCsv(rows) {
@@ -140,6 +150,7 @@ export function createEmailOtpHandler({
   hashSecret = process.env.OTP_HASH_SECRET || randomBytes(32).toString('hex'),
   sendEmail = sendResendEmail,
   sendPush = sendFirebasePush,
+  probeDeviceInstall = probeFirebaseDevice,
   getLatestRelease,
   latestReleaseUrl = process.env.JENGABIZ_LATEST_MANIFEST_URL || 'http://jengabiz-landing/downloads/latest.json',
   now = Date.now,
@@ -317,13 +328,12 @@ export function createEmailOtpHandler({
             versionName: latest.versionName,
             actionLabel: 'Update now',
           },
+        }).then((sent) => {
+          if (sent) accounts.markNotificationDeviceInstalled(device.token, now());
+          return sent;
         }).catch((error) => {
-          const details = error?.response?.error?.details;
-          const unregistered = Array.isArray(details) && details.some(
-            (detail) => detail?.errorCode === 'UNREGISTERED',
-          );
-          if (error?.statusCode === 404 || unregistered) {
-            accounts.removeNotificationDevice(accountId, device.token);
+          if (isFcmUnregisteredError(error)) {
+            accounts.markNotificationDeviceUninstalled(accountId, device.token, now());
           }
           return false;
         });
@@ -447,7 +457,7 @@ export function createEmailOtpHandler({
           : ['GET', 'PUT', 'DELETE'].includes(request.method))
         : (profileCollectionMatch || profileCollectionItemMatch)
           ? request.method === 'GET'
-        : path === ADMIN_LOGIN_PATH || path === ADMIN_LOGOUT_PATH
+        : path === ADMIN_LOGIN_PATH || path === ADMIN_LOGOUT_PATH || path === ADMIN_CHECK_INSTALLS_PATH
           ? request.method === 'POST'
         : adminStatusMatch
           ? request.method === 'PATCH'
@@ -683,6 +693,41 @@ export function createEmailOtpHandler({
           if (path === '/email-auth/admin/admins') {
             return json(response, 200, { success: true, admins: accounts.listAdminAccounts() });
           }
+          if (path === ADMIN_CHECK_INSTALLS_PATH) {
+            const targetAccountId = typeof payload?.accountId === 'string' &&
+              /^[A-Za-z0-9_-]{1,128}$/.test(payload.accountId.trim())
+              ? payload.accountId.trim()
+              : null;
+            const devices = accounts.listAllNotificationDevices(targetAccountId);
+            let installed = 0;
+            let uninstalled = 0;
+            let errors = 0;
+            const checkedAt = now();
+            await Promise.all(devices.map(async (device) => {
+              try {
+                const outcome = await probeDeviceInstall(device.token);
+                if (outcome === 'installed') {
+                  accounts.markNotificationDeviceInstalled(device.token, checkedAt);
+                  installed += 1;
+                } else if (outcome === 'uninstalled') {
+                  accounts.markNotificationDeviceUninstalled(device.accountId, device.token, checkedAt);
+                  uninstalled += 1;
+                } else {
+                  errors += 1;
+                }
+              } catch {
+                errors += 1;
+              }
+            }));
+            return json(response, 200, {
+              success: true,
+              checked: devices.length,
+              installed,
+              uninstalled,
+              errors,
+              checkedAt: new Date(checkedAt).toISOString(),
+            });
+          }
           if (path === '/email-auth/admin/export') {
             const url = new URL(request.url || '/', 'http://localhost');
             const dataset = url.searchParams.get('dataset') || 'all';
@@ -745,6 +790,12 @@ export function createEmailOtpHandler({
 
         const session = accounts.authenticate(bearer);
         if (!session) return json(response, 401, { success: false, message: 'Sign in again to continue.' });
+        const rawHeaderVersion = Number(request.headers['x-app-version-code']);
+        const headerVersionCode = Number.isSafeInteger(rawHeaderVersion) &&
+          rawHeaderVersion > 0 && rawHeaderVersion <= 1_000_000_000
+          ? rawHeaderVersion
+          : null;
+        accounts.touchAccountActivity(session.id, headerVersionCode, now());
         const requiresSyncSignature =
           (path === '/email-auth/stock/items' && request.method === 'PUT') ||
           (stockImageMatch && request.method === 'PUT') ||
@@ -1020,13 +1071,12 @@ export function createEmailOtpHandler({
                 route: 'stock',
                 actionLabel: isOutOfStock || isLowStock ? 'Restock product' : 'View in Stock',
               },
+            }).then((sent) => {
+              if (sent) accounts.markNotificationDeviceInstalled(device.token, now());
+              return sent;
             }).catch((error) => {
-              const details = error?.response?.error?.details;
-              const unregistered = Array.isArray(details) && details.some(
-                (detail) => detail?.errorCode === 'UNREGISTERED',
-              );
-              if (error?.statusCode === 404 || unregistered) {
-                accounts.removeNotificationDevice(session.id, device.token);
+              if (isFcmUnregisteredError(error)) {
+                accounts.markNotificationDeviceUninstalled(session.id, device.token, now());
               }
               return false;
             }),
@@ -1453,6 +1503,34 @@ async function sendFirebasePush(deviceToken, notification) {
     },
   });
   return true;
+}
+
+async function probeFirebaseDevice(deviceToken) {
+  const serviceAccount = firebaseServiceAccount();
+  if (!serviceAccount?.client_email || !serviceAccount?.private_key || !serviceAccount?.project_id) {
+    return 'error';
+  }
+  const accessToken = await firebaseBearerToken(serviceAccount);
+  try {
+    await googleJsonRequest({
+      hostname: 'fcm.googleapis.com',
+      path: `/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/messages:send`,
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: {
+        message: {
+          token: deviceToken,
+          data: { type: 'install_probe' },
+          android: { priority: 'NORMAL' },
+        },
+      },
+    });
+    return 'installed';
+  } catch (error) {
+    if (isFcmUnregisteredError(error)) {
+      return 'uninstalled';
+    }
+    return 'error';
+  }
 }
 
 export function buildOtpEmail({

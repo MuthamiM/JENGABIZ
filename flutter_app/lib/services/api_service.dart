@@ -80,6 +80,7 @@ class JengaApiService {
   String? sessionEmail;
   String? syncSigningKey;
   String? shopId;
+  int? appVersionCode;
   final ValueNotifier<bool> isOnline = ValueNotifier<bool>(true);
   final Map<String, Future<Uint8List?>> _inflightStockImages = {};
   final Map<String, Future<Uint8List?>> _inflightRemoteImages = {};
@@ -272,6 +273,10 @@ class JengaApiService {
     }
     if (shopId != null) {
       headers.set('X-Shop-Id', shopId!);
+    }
+    final versionCode = appVersionCode;
+    if (versionCode != null && versionCode > 0) {
+      headers.set('X-App-Version-Code', '$versionCode');
     }
     final key = syncSigningKey;
     if (token != null &&

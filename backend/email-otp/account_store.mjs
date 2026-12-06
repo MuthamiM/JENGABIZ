@@ -229,6 +229,12 @@ export function initializeAccountStore(
   if (!accountColumns.has('cookies_accepted_at')) {
     db.exec("ALTER TABLE accounts ADD COLUMN cookies_accepted_at TEXT NOT NULL DEFAULT ''");
   }
+  if (!accountColumns.has('last_seen_at')) {
+    db.exec("ALTER TABLE accounts ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''");
+  }
+  if (!accountColumns.has('last_app_version_code')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN last_app_version_code INTEGER');
+  }
 
   const sessionColumns = new Set(
     db.prepare('PRAGMA table_info(sessions)').all().map((column) => column.name),
@@ -256,6 +262,15 @@ export function initializeAccountStore(
   }
   if (!deviceColumns.has('last_update_push_version')) {
     db.exec('ALTER TABLE notification_devices ADD COLUMN last_update_push_version INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!deviceColumns.has('status')) {
+    db.exec("ALTER TABLE notification_devices ADD COLUMN status TEXT NOT NULL DEFAULT 'installed'");
+  }
+  if (!deviceColumns.has('last_checked_at')) {
+    db.exec('ALTER TABLE notification_devices ADD COLUMN last_checked_at INTEGER');
+  }
+  if (!deviceColumns.has('uninstalled_at')) {
+    db.exec('ALTER TABLE notification_devices ADD COLUMN uninstalled_at INTEGER');
   }
 
   const stockImageColumns = new Set(
@@ -1283,6 +1298,78 @@ export function createAccountStore(db, {
     return map;
   }
 
+  function deviceSummaryByAccount() {
+    const map = new Map();
+    const rows = db.prepare(`
+      SELECT account_id AS accountId, platform, app_version_code AS appVersionCode,
+        COALESCE(status, 'installed') AS status,
+        updated_at AS updatedAt,
+        last_checked_at AS lastCheckedAt,
+        uninstalled_at AS uninstalledAt
+      FROM notification_devices
+    `).all();
+    for (const row of rows) {
+      let bucket = map.get(row.accountId);
+      if (!bucket) {
+        bucket = {
+          installedCount: 0,
+          uninstalledCount: 0,
+          maxVersionCode: null,
+          lastCheckedAt: null,
+          uninstalledAt: null,
+          lastDeviceSeenAt: null,
+        };
+        map.set(row.accountId, bucket);
+      }
+      if (row.status === 'uninstalled') {
+        bucket.uninstalledCount += 1;
+        if (row.uninstalledAt && (!bucket.uninstalledAt || row.uninstalledAt > bucket.uninstalledAt)) {
+          bucket.uninstalledAt = row.uninstalledAt;
+        }
+      } else {
+        bucket.installedCount += 1;
+      }
+      if (row.appVersionCode && (!bucket.maxVersionCode || row.appVersionCode > bucket.maxVersionCode)) {
+        bucket.maxVersionCode = row.appVersionCode;
+      }
+      if (row.lastCheckedAt && (!bucket.lastCheckedAt || row.lastCheckedAt > bucket.lastCheckedAt)) {
+        bucket.lastCheckedAt = row.lastCheckedAt;
+      }
+      if (row.updatedAt && (!bucket.lastDeviceSeenAt || row.updatedAt > bucket.lastDeviceSeenAt)) {
+        bucket.lastDeviceSeenAt = row.updatedAt;
+      }
+    }
+    return map;
+  }
+
+  function resolveInstallInfo(accountRow, deviceBucket) {
+    const installStatus = !deviceBucket
+      ? 'unknown'
+      : deviceBucket.installedCount > 0
+        ? 'installed'
+        : deviceBucket.uninstalledCount > 0
+          ? 'uninstalled'
+          : 'unknown';
+    const appVersionCode = deviceBucket?.maxVersionCode ?? accountRow.lastAppVersionCode ?? null;
+    const lastSeenAt = accountRow.lastSeenAt ||
+      (deviceBucket?.lastDeviceSeenAt ? new Date(deviceBucket.lastDeviceSeenAt).toISOString() : '');
+    const installCheckedAt = deviceBucket?.lastCheckedAt
+      ? new Date(deviceBucket.lastCheckedAt).toISOString()
+      : '';
+    const uninstalledAt = installStatus === 'uninstalled' && deviceBucket?.uninstalledAt
+      ? new Date(deviceBucket.uninstalledAt).toISOString()
+      : '';
+    return {
+      installStatus,
+      appVersionCode,
+      lastSeenAt,
+      installCheckedAt,
+      uninstalledAt,
+      installedDeviceCount: deviceBucket?.installedCount ?? 0,
+      uninstalledDeviceCount: deviceBucket?.uninstalledCount ?? 0,
+    };
+  }
+
   function adminUsers(search = '', { status = 'all', limit = 60, offset = 0 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 60)));
     const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
@@ -1291,6 +1378,7 @@ export function createAccountStore(db, {
     const phoneHash = hashPhone(search);
     const statusFilter = ['active', 'suspended'].includes(status) ? status : null;
     const stockByAccount = accountStockMap();
+    const devicesByAccount = deviceSummaryByAccount();
     const referredByMap = new Map();
     for (const refRow of db.prepare(`
       SELECT r.referred_account_id AS referredId, r.points AS points, r.created_at AS referredAt,
@@ -1326,11 +1414,12 @@ export function createAccountStore(db, {
         a.phone_hash, a.name_ciphertext, a.shop_name_ciphertext, a.county_ciphertext,
         a.country, a.county, a.referral_code AS referralCode,
         a.marketing_opt_in AS marketingOptIn, a.cookies_accepted_at AS cookiesAcceptedAt,
+        a.last_seen_at AS lastSeenAt, a.last_app_version_code AS lastAppVersionCode,
         a.created_at AS createdAt, a.status,
         (SELECT COUNT(*) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralCount,
         (SELECT COALESCE(SUM(points), 0) FROM referral_rewards r WHERE r.referrer_account_id = a.id) AS referralPoints,
         (SELECT COUNT(*) FROM sessions ss WHERE ss.account_id = a.id) AS sessionCount,
-        (SELECT COUNT(*) FROM notification_devices nd WHERE nd.account_id = a.id) AS deviceCount
+        (SELECT COUNT(*) FROM notification_devices nd WHERE nd.account_id = a.id AND COALESCE(nd.status, 'installed') = 'installed') AS deviceCount
       FROM accounts a
       WHERE (? IS NULL OR a.status = ?)
       ORDER BY a.created_at DESC
@@ -1345,6 +1434,7 @@ export function createAccountStore(db, {
         unitsSold += item.unitsSold;
       }
       const referredBy = referredByMap.get(row.id) ?? null;
+      const install = resolveInstallInfo(row, devicesByAccount.get(row.id));
       return {
         id: row.id,
         name: account.name,
@@ -1359,6 +1449,7 @@ export function createAccountStore(db, {
         referredBy,
         marketingOptIn: row.marketingOptIn !== 0,
         cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
+        ...install,
         createdAt: row.createdAt,
         status: row.status,
         productCount: items.length,
@@ -1394,11 +1485,14 @@ export function createAccountStore(db, {
         phone_hash AS phoneHash, name_ciphertext, shop_name_ciphertext, county_ciphertext,
         country, county, county_detected AS countyDetected,
         referral_code AS referralCode, marketing_opt_in AS marketingOptIn,
-        cookies_accepted_at AS cookiesAcceptedAt, created_at AS createdAt, status
+        cookies_accepted_at AS cookiesAcceptedAt,
+        last_seen_at AS lastSeenAt, last_app_version_code AS lastAppVersionCode,
+        created_at AS createdAt, status
       FROM accounts WHERE id = ?
     `).get(accountId);
     if (!row) return null;
     const decrypted = decryptAccountRow(row);
+    const install = resolveInstallInfo(row, deviceSummaryByAccount().get(accountId));
     const user = {
       id: decrypted.id,
       name: decrypted.name,
@@ -1412,6 +1506,7 @@ export function createAccountStore(db, {
       referralCode: row.referralCode,
       marketingOptIn: row.marketingOptIn !== 0,
       cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
+      ...install,
       createdAt: row.createdAt,
       status: row.status,
     };
@@ -1475,7 +1570,12 @@ export function createAccountStore(db, {
       referrals,
       activity: {
         sessionCount: Number(extra.sessionCount),
-        deviceCount: Number(extra.deviceCount),
+        deviceCount: install.installedDeviceCount,
+        installedDeviceCount: install.installedDeviceCount,
+        uninstalledDeviceCount: install.uninstalledDeviceCount,
+        installStatus: install.installStatus,
+        installCheckedAt: install.installCheckedAt,
+        lastSeenAt: install.lastSeenAt,
         imageCount: Number(extra.imageCount),
       },
     };
@@ -1502,18 +1602,21 @@ export function createAccountStore(db, {
     const allowed = new Set(['users', 'inventory', 'referrals', 'all']);
     if (!allowed.has(dataset)) return null;
     const stockByAccount = accountStockMap();
+    const devicesByAccount = deviceSummaryByAccount();
     const users = () => db.prepare(`
       SELECT id, name, shop_name, email,
         phone_ciphertext, phone, phone_hash AS phoneHash,
         name_ciphertext, shop_name_ciphertext, county_ciphertext,
         country, county, referral_code AS referralCode,
         marketing_opt_in AS marketingOptIn, cookies_accepted_at AS cookiesAcceptedAt,
+        last_seen_at AS lastSeenAt, last_app_version_code AS lastAppVersionCode,
         created_at AS createdAt, status,
         (SELECT COUNT(*) FROM referral_rewards r WHERE r.referrer_account_id = accounts.id) AS referralCount,
         (SELECT COALESCE(SUM(points), 0) FROM referral_rewards r WHERE r.referrer_account_id = accounts.id) AS referralPoints
       FROM accounts ORDER BY created_at ASC
     `).all().map((row) => {
       const account = decryptAccountRow(row);
+      const install = resolveInstallInfo(row, devicesByAccount.get(row.id));
       const items = stockByAccount.get(row.id) ?? [];
       let unitsOnHand = 0;
       let unitsSold = 0;
@@ -1535,6 +1638,11 @@ export function createAccountStore(db, {
         referralPoints: Number(row.referralPoints ?? 0),
         marketingOptIn: row.marketingOptIn !== 0,
         cookiesAcceptedAt: row.cookiesAcceptedAt ?? '',
+        installStatus: install.installStatus,
+        appVersionCode: install.appVersionCode,
+        lastSeenAt: install.lastSeenAt,
+        installCheckedAt: install.installCheckedAt,
+        uninstalledAt: install.uninstalledAt,
         createdAt: row.createdAt,
         status: row.status,
         productCount: items.length,
@@ -1838,15 +1946,18 @@ export function createAccountStore(db, {
     const windowInfo = resolveOverviewWindow({ nowMs, range, from, to, months });
     const { startMs, endMs, buckets } = windowInfo;
 
+    const devicesByAccount = deviceSummaryByAccount();
     const allAccounts = db.prepare(`
       SELECT id, name, shop_name, name_ciphertext, shop_name_ciphertext,
         phone, phone_ciphertext, email, county, county_ciphertext,
         referral_code AS referralCode, marketing_opt_in AS marketingOptIn,
+        last_seen_at AS lastSeenAt, last_app_version_code AS lastAppVersionCode,
         status, created_at AS createdAt
       FROM accounts
       ORDER BY created_at DESC
     `).all().map((row) => {
       const acc = decryptAccountRow(row);
+      const install = resolveInstallInfo(row, devicesByAccount.get(row.id));
       const createdAtMs = Date.parse(row.createdAt);
       return {
         id: row.id,
@@ -1857,6 +1968,7 @@ export function createAccountStore(db, {
         county: acc.county,
         referralCode: row.referralCode ?? '',
         marketingOptIn: row.marketingOptIn !== 0,
+        ...install,
         status: row.status,
         createdAt: row.createdAt,
         createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : 0,
@@ -1971,6 +2083,8 @@ export function createAccountStore(db, {
       shops: list.length,
       activeUsers: list.filter((a) => a.status === 'active').length,
       suspendedUsers: list.filter((a) => a.status === 'suspended').length,
+      installedAccounts: list.filter((a) => a.installStatus === 'installed').length,
+      uninstalledAccounts: list.filter((a) => a.installStatus === 'uninstalled').length,
     });
     const allAccountStats = summarizeAccounts(allAccounts);
     const rangeAccountStats = summarizeAccounts(inRangeAccounts);
@@ -1982,6 +2096,8 @@ export function createAccountStore(db, {
       shops: rangeAccountStats.shops,
       activeUsers: rangeAccountStats.activeUsers,
       suspendedUsers: rangeAccountStats.suspendedUsers,
+      installedAccounts: rangeAccountStats.installedAccounts,
+      uninstalledAccounts: rangeAccountStats.uninstalledAccounts,
       products: rangeStock.products,
       unitsOnHand: rangeStock.unitsOnHand,
       unitsSold: rangeStock.unitsSold,
@@ -1994,6 +2110,8 @@ export function createAccountStore(db, {
       shops: allAccountStats.shops,
       activeUsers: allAccountStats.activeUsers,
       suspendedUsers: allAccountStats.suspendedUsers,
+      installedAccounts: allAccountStats.installedAccounts,
+      uninstalledAccounts: allAccountStats.uninstalledAccounts,
       products: allStock.products,
       unitsOnHand: allStock.unitsOnHand,
       unitsSold: allStock.unitsSold,
@@ -2012,6 +2130,9 @@ export function createAccountStore(db, {
       county: acc.county,
       referralCode: acc.referralCode,
       marketingOptIn: acc.marketingOptIn,
+      installStatus: acc.installStatus,
+      appVersionCode: acc.appVersionCode,
+      lastSeenAt: acc.lastSeenAt,
       status: acc.status,
       createdAt: acc.createdAt,
       productCount: productCountByAccount.get(acc.id) ?? 0,
@@ -2819,6 +2940,26 @@ export function createAccountStore(db, {
     }));
   }
 
+  function touchAccountActivity(accountId, appVersionCode = null, atMs = now()) {
+    const validVersionCode = Number.isSafeInteger(appVersionCode) && appVersionCode > 0
+      ? appVersionCode
+      : null;
+    const iso = new Date(atMs).toISOString();
+    if (validVersionCode != null) {
+      db.prepare(`
+        UPDATE accounts
+        SET last_seen_at = ?,
+            last_app_version_code = CASE
+              WHEN last_app_version_code IS NULL OR ? > last_app_version_code THEN ?
+              ELSE last_app_version_code
+            END
+        WHERE id = ?
+      `).run(iso, validVersionCode, validVersionCode, accountId);
+    } else {
+      db.prepare('UPDATE accounts SET last_seen_at = ? WHERE id = ?').run(iso, accountId);
+    }
+  }
+
   function saveNotificationDevice(
     accountId,
     token,
@@ -2830,19 +2971,55 @@ export function createAccountStore(db, {
       ? appVersionCode
       : null;
     db.prepare(`
-      INSERT INTO notification_devices (token, account_id, platform, app_version_code, last_update_push_version, updated_at)
-      VALUES (?, ?, ?, ?, 0, ?)
+      INSERT INTO notification_devices
+        (token, account_id, platform, app_version_code, last_update_push_version, status, last_checked_at, uninstalled_at, updated_at)
+      VALUES (?, ?, ?, ?, 0, 'installed', ?, NULL, ?)
       ON CONFLICT(token) DO UPDATE SET
         account_id = excluded.account_id,
         platform = excluded.platform,
         app_version_code = excluded.app_version_code,
+        status = 'installed',
+        last_checked_at = excluded.last_checked_at,
+        uninstalled_at = NULL,
         updated_at = excluded.updated_at
-    `).run(token, accountId, platform, validVersionCode, updatedAt);
+    `).run(token, accountId, platform, validVersionCode, updatedAt, updatedAt);
+    touchAccountActivity(accountId, validVersionCode, updatedAt);
+  }
+
+  function markNotificationDeviceInstalled(token, checkedAt = now()) {
+    return db.prepare(`
+      UPDATE notification_devices
+      SET status = 'installed', last_checked_at = ?, uninstalled_at = NULL
+      WHERE token = ?
+    `).run(checkedAt, token).changes;
+  }
+
+  function markNotificationDeviceUninstalled(accountId, token, checkedAt = now()) {
+    return db.prepare(`
+      UPDATE notification_devices
+      SET status = 'uninstalled',
+          last_checked_at = ?,
+          uninstalled_at = COALESCE(uninstalled_at, ?)
+      WHERE account_id = ? AND token = ?
+    `).run(checkedAt, checkedAt, accountId, token).changes;
   }
 
   function removeNotificationDevice(accountId, token) {
     return db.prepare('DELETE FROM notification_devices WHERE account_id = ? AND token = ?')
       .run(accountId, token).changes;
+  }
+
+  function listAllNotificationDevices(accountId = null) {
+    const sql = accountId
+      ? `SELECT account_id AS accountId, token, platform, app_version_code AS appVersionCode,
+           COALESCE(status, 'installed') AS status, last_checked_at AS lastCheckedAt,
+           uninstalled_at AS uninstalledAt, updated_at AS updatedAt
+         FROM notification_devices WHERE account_id = ?`
+      : `SELECT account_id AS accountId, token, platform, app_version_code AS appVersionCode,
+           COALESCE(status, 'installed') AS status, last_checked_at AS lastCheckedAt,
+           uninstalled_at AS uninstalledAt, updated_at AS updatedAt
+         FROM notification_devices`;
+    return accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all();
   }
 
   function listNotificationDevices(accountId) {
@@ -2853,7 +3030,7 @@ export function createAccountStore(db, {
         app_version_code AS appVersionCode,
         last_update_push_version AS lastUpdatePushVersion
       FROM notification_devices
-      WHERE account_id = ?
+      WHERE account_id = ? AND COALESCE(status, 'installed') = 'installed'
     `).all(accountId);
   }
 
@@ -2937,8 +3114,12 @@ export function createAccountStore(db, {
     removeProfileImage,
     saveSecurityCapture,
     listSecurityCaptures,
+    touchAccountActivity,
     saveNotificationDevice,
+    markNotificationDeviceInstalled,
+    markNotificationDeviceUninstalled,
     removeNotificationDevice,
+    listAllNotificationDevices,
     listNotificationDevices,
     getNotificationDevice,
     markDeviceUpdatePushed,

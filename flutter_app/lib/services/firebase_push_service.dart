@@ -243,6 +243,9 @@ class FirebasePushService {
       final rawCode = info['versionCode'];
       appVersionCode =
           rawCode is int ? rawCode : int.tryParse(rawCode?.toString() ?? '');
+      if (appVersionCode != null && appVersionCode > 0) {
+        JengaApiService.instance.appVersionCode = appVersionCode;
+      }
     } catch (_) {}
     final platform = Platform.isIOS ? 'ios' : 'android';
     await JengaApiService.instance.registerNotificationDevice(

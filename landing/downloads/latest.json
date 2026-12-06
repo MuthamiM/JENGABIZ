@@ -1,10 +1,10 @@
 {
-  "version_name": "1.1.35",
-  "version_code": 46,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.35/JengaBiz-1.1.35.apk",
-  "sha256": "f0a4dc3dd21316f0f5a6b8f2f4ad5350c0dd8da75ee6e83a3d89805f8b75a9c5",
+  "version_name": "1.1.36",
+  "version_code": 47,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.36/JengaBiz-1.1.36.apk",
+  "sha256": "702f462b975554bb3d39849f1d917608d41c3b0dca8f7e450fb9a15b46d3c8c5",
   "release_notes": [
-    "Added Cookies & App Storage details and product updates consent in Sign Up and Profile.",
-    "Added referral attribution, full customer phone visibility, and marketing status to Admin Dashboard."
+    "Added live app install status checks and build version telemetry in Admin Dashboard.",
+    "Includes Cookies & App Storage policy, marketing consent, and faster PDF exports."
   ]
 }

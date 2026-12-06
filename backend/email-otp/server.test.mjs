@@ -1503,4 +1503,81 @@ test('marketing preference syncs, and admin dashboard receives full phones and r
   });
 });
 
+test('install tracking preserves UNREGISTERED uninstall signals and supports live admin FCM check', async () => {
+  const adminSalt = randomBytes(16).toString('hex');
+  const adminPassword = 'admin-install-password';
+  const adminHash = scryptSync(adminPassword, Buffer.from(adminSalt, 'hex'), 64, {
+    N: 16384, r: 8, p: 1,
+  }).toString('hex');
+  const tokenState = new Map([
+    ['fcm-active-token', 'installed'],
+    ['fcm-removed-token', 'uninstalled'],
+  ]);
+  await withService({
+    apiKey: 'test-key',
+    fromEmail: 'verify@example.com',
+    hashSecret: 'test-hash-secret',
+    adminEmail: 'admin@mftechnologies.org',
+    adminPasswordSalt: adminSalt,
+    adminPasswordHash: adminHash,
+    makeOtp: () => '778899',
+    sendEmail: async () => {},
+    probeDeviceInstall: async (deviceToken) => tokenState.get(deviceToken) || 'error',
+  }, async (baseUrl) => {
+    const createAccount = async (email, shopName, fcmToken, appVersionCode) => {
+      await post(baseUrl, '/email-auth/request-otp', { email });
+      const verify = await post(baseUrl, '/email-auth/verify-otp', { email, otp: '778899' });
+      const reg = await post(baseUrl, '/email-auth/register', {
+        email,
+        verificationToken: verify.body.verificationToken,
+        name: shopName,
+        shopName,
+        phone: '+254700000111',
+        password: 'password123',
+        items: [],
+      });
+      await request(baseUrl, '/email-auth/notifications/device', {
+        method: 'POST',
+        token: reg.body.sessionToken,
+        payload: { deviceToken: fcmToken, platform: 'android', appVersionCode },
+      });
+      await request(baseUrl, '/email-auth/me', {
+        token: reg.body.sessionToken,
+        headers: { 'x-app-version-code': String(appVersionCode) },
+      });
+      return reg;
+    };
+
+    await createAccount('installed@example.com', 'Active Shop', 'fcm-active-token', 46);
+    await createAccount('removed@example.com', 'Removed Shop', 'fcm-removed-token', 42);
+
+    const adminLogin = await post(baseUrl, '/email-auth/admin/login', {
+      email: 'admin@mftechnologies.org',
+      password: adminPassword,
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.body.sessionToken;
+
+    const probeResp = await request(baseUrl, '/email-auth/admin/check-installs', {
+      method: 'POST',
+      token: adminToken,
+      payload: {},
+    });
+    assert.equal(probeResp.status, 200);
+    assert.equal(probeResp.body.checked, 2);
+    assert.equal(probeResp.body.installed, 1);
+    assert.equal(probeResp.body.uninstalled, 1);
+
+    const usersResp = await request(baseUrl, '/email-auth/admin/users', { token: adminToken });
+    const activeUser = usersResp.body.items.find((u) => u.email === 'installed@example.com');
+    const removedUser = usersResp.body.items.find((u) => u.email === 'removed@example.com');
+    assert.equal(activeUser.installStatus, 'installed');
+    assert.equal(activeUser.appVersionCode, 46);
+    assert.ok(activeUser.lastSeenAt);
+    assert.equal(removedUser.installStatus, 'uninstalled');
+    assert.ok(removedUser.uninstalledAt);
+  });
+});
+
+
 
