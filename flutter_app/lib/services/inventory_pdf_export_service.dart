@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
@@ -23,16 +28,99 @@ typedef PdfShareDelegate = Future<void> Function(
   String? text,
 );
 
+/// Raw monochrome RGBA pixel buffer that can cross isolate boundaries cleanly
+/// and feed [pw.RawImage] directly without PNG re-encoding or re-decoding.
+class _GrayscaleRaster {
+  const _GrayscaleRaster({
+    required this.bytes,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List bytes;
+  final int width;
+  final int height;
+}
+
+class _PdfItemSnapshot {
+  const _PdfItemSnapshot({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.sku,
+    required this.costPrice,
+    required this.price,
+    required this.stockRemaining,
+    required this.unitsSold,
+    required this.reorderLevel,
+    required this.isLowOrOut,
+    required this.imageKey,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  final String sku;
+  final double costPrice;
+  final double price;
+  final int stockRemaining;
+  final int unitsSold;
+  final int reorderLevel;
+  final bool isLowOrOut;
+  final String imageKey;
+}
+
+class _PdfBuildPayload {
+  const _PdfBuildPayload({
+    required this.items,
+    required this.shopName,
+    required this.reportTitle,
+    required this.periodLabel,
+    required this.revenue,
+    required this.cost,
+    required this.unitsSold,
+    required this.createdAtMs,
+    required this.compress,
+    required this.logo,
+    required this.itemImages,
+  });
+
+  final List<_PdfItemSnapshot> items;
+  final String shopName;
+  final String reportTitle;
+  final String periodLabel;
+  final double revenue;
+  final double cost;
+  final int unitsSold;
+  final int createdAtMs;
+  final bool compress;
+  final _GrayscaleRaster? logo;
+  final Map<String, _GrayscaleRaster?> itemImages;
+}
+
 class InventoryPdfExportService {
   InventoryPdfExportService._();
 
   static const int _maxRemoteImageBytes = 4 * 1024 * 1024;
-  static const int _maxConcurrentImageLoads = 6;
-  static const Duration _remoteImageTimeout = Duration(seconds: 4);
+  static const int _maxConcurrentImageLoads = 10;
+  static const Duration _remoteImageTimeout = Duration(seconds: 2);
+  static const Duration _totalRemoteImageBudget = Duration(milliseconds: 2500);
   static const int _maxReportPages = 250;
+  static const int _thumbnailMaxSize = 72;
+  static const int _maxMemoryCachedThumbnails = 150;
 
   @visibleForTesting
   static PdfShareDelegate? debugShareOverride;
+
+  static _GrayscaleRaster? _cachedLogoRaster;
+  static final LinkedHashMap<String, _GrayscaleRaster> _thumbnailCache =
+      LinkedHashMap<String, _GrayscaleRaster>();
+
+  @visibleForTesting
+  static void clearMemoryCaches() {
+    _cachedLogoRaster = null;
+    _thumbnailCache.clear();
+  }
 
   /// Normalizes punctuation and strips unsupported non-Latin-1 codepoints so
   /// PDF Type1 fonts (Helvetica / Helvetica-Bold) render cleanly without errors.
@@ -81,36 +169,49 @@ class InventoryPdfExportService {
           } else if (rune >= 0xA1 && rune <= 0xFF) {
             buffer.writeCharCode(rune);
           } else if (rune > 0xFF) {
-            // Skip supplemental emojis/symbols unsupported by Helvetica cleanly.
             continue;
           }
       }
     }
-    var normalized = buffer
-        .toString()
-        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-        .trim();
+    var normalized =
+        buffer.toString().replaceAll(RegExp(r'[ \t]{2,}'), ' ').trim();
     if (maxLength != null && maxLength > 3 && normalized.length > maxLength) {
       normalized = '${normalized.substring(0, maxLength - 3)}...';
     }
     return normalized;
   }
 
-  static Future<pw.MemoryImage?> _loadMonochromeLogo() async {
+  static Future<_GrayscaleRaster?> _loadMonochromeLogoRaster() async {
+    final cached = _cachedLogoRaster;
+    if (cached != null) return cached;
     try {
       final logoRaw = (await rootBundle.load('assets/jengabiz_mark.png'))
           .buffer
           .asUint8List();
-      final logoBytes = toGrayscaleBytes(logoRaw, maxSize: 128) ?? logoRaw;
-      if (logoBytes.isEmpty) return null;
-      return pw.MemoryImage(logoBytes);
+      final raster = await _decodeGrayscaleRasterFast(
+        logoRaw,
+        maxSize: 96,
+        cropSquare: false,
+        preserveAlpha: true,
+      );
+      if (raster != null) {
+        _cachedLogoRaster = raster;
+      }
+      return raster;
     } catch (_) {
       return null;
     }
   }
 
+  static Future<T> _runBackground<T>(FutureOr<T> Function() computation) {
+    if (_isFlutterTest) {
+      return Future<T>.sync(computation);
+    }
+    return Isolate.run(computation);
+  }
+
   /// Generates a strictly black-and-white stock/analytics report PDF including
-  /// grayscale product thumbnails resolved from data URIs, local cache,
+  /// grayscale product thumbnails resolved from cache, data URIs, local storage,
   /// backend stock image API, or HTTP(S) URLs.
   static Future<Uint8List> buildInventoryPdfBytes({
     required List<StockItem> items,
@@ -126,34 +227,95 @@ class InventoryPdfExportService {
     String reportTitle = 'STOCK REPORT',
     String? periodLabel,
   }) async {
-    final logo = await _loadMonochromeLogo();
-
     final resolvedOwnerId = ownerId ??
         JengaDB.instance.currentUser?.id ??
         JengaDB.instance.inventoryOwnerId ??
         '';
     final resolvedApi = apiService ?? JengaApiService.instance;
-    final itemImages = await _resolveProductImages(
+
+    // Load the logo and resolve product thumbnails concurrently.
+    final logoFuture = _loadMonochromeLogoRaster();
+    final imagesFuture = _resolveProductImages(
       items: items,
       ownerId: resolvedOwnerId,
       apiService: resolvedApi,
       httpImageFetcher: httpImageFetcher,
     );
+    final logo = await logoFuture;
+    final itemImages = await imagesFuture;
 
     final reportTime = createdAt ?? DateTime.now();
-    final document = pw.Document(compress: compress);
     final safeShopName = sanitizePdfText(shopName, maxLength: 96);
     final safeReportTitle = sanitizePdfText(
       reportTitle.isEmpty ? 'STOCK REPORT' : reportTitle,
       maxLength: 48,
     );
-    final safePeriod = periodLabel == null
-        ? ''
-        : sanitizePdfText(periodLabel, maxLength: 48);
+    final safePeriod =
+        periodLabel == null ? '' : sanitizePdfText(periodLabel, maxLength: 48);
+
+    final snapshots = items
+        .map(
+          (item) => _PdfItemSnapshot(
+            id: sanitizePdfText(item.id, maxLength: 36),
+            name: sanitizePdfText(item.name, maxLength: 80),
+            category: sanitizePdfText(item.category, maxLength: 40),
+            sku: sanitizePdfText(item.sku, maxLength: 40),
+            costPrice: item.costPrice,
+            price: item.price,
+            stockRemaining: item.stockRemaining,
+            unitsSold: item.unitsSold,
+            reorderLevel: item.reorderLevel,
+            isLowOrOut: item.isLowStock || item.isOutOfStock,
+            imageKey: item.imageUrl.trim(),
+          ),
+        )
+        .toList(growable: false);
+
+    final payload = _PdfBuildPayload(
+      items: snapshots,
+      shopName: safeShopName,
+      reportTitle: safeReportTitle,
+      periodLabel: safePeriod,
+      revenue: revenue,
+      cost: cost,
+      unitsSold: unitsSold,
+      createdAtMs: reportTime.millisecondsSinceEpoch,
+      compress: compress,
+      logo: logo,
+      itemImages: itemImages,
+    );
+
+    // Run PDF layout & zlib serialization off the UI thread so the screen
+    // never drops frames even on large inventories.
+    return _runBackground(() => _buildPdfDocumentSync(payload));
+  }
+
+  static Future<Uint8List> _buildPdfDocumentSync(
+      _PdfBuildPayload payload) async {
+    final reportTime = DateTime.fromMillisecondsSinceEpoch(payload.createdAtMs);
+    final document = pw.Document(compress: payload.compress);
     final totalOnHand =
-        items.fold<int>(0, (sum, item) => sum + item.stockRemaining);
-    final lowStockCount =
-        items.where((item) => item.isLowStock || item.isOutOfStock).length;
+        payload.items.fold<int>(0, (sum, item) => sum + item.stockRemaining);
+    final lowStockCount = payload.items.where((item) => item.isLowOrOut).length;
+
+    final logoImage = payload.logo == null
+        ? null
+        : pw.RawImage(
+            bytes: payload.logo!.bytes,
+            width: payload.logo!.width,
+            height: payload.logo!.height,
+          );
+
+    final rawImages = <String, pw.ImageProvider>{};
+    payload.itemImages.forEach((key, raster) {
+      if (raster != null) {
+        rawImages[key] = pw.RawImage(
+          bytes: raster.bytes,
+          width: raster.width,
+          height: raster.height,
+        );
+      }
+    });
 
     document.addPage(
       pw.MultiPage(
@@ -170,8 +332,9 @@ class InventoryPdfExportService {
           child: pw.Row(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              if (logo != null)
-                pw.Image(logo, width: 44, height: 44, fit: pw.BoxFit.contain)
+              if (logoImage != null)
+                pw.Image(logoImage,
+                    width: 44, height: 44, fit: pw.BoxFit.contain)
               else
                 pw.Container(
                   width: 44,
@@ -204,9 +367,9 @@ class InventoryPdfExportService {
                       ),
                     ),
                     pw.Text(
-                      safeShopName.isEmpty
+                      payload.shopName.isEmpty
                           ? 'Stock and Inventory Report'
-                          : safeShopName,
+                          : payload.shopName,
                       style: const pw.TextStyle(
                         fontSize: 11,
                         color: PdfColors.grey800,
@@ -219,7 +382,9 @@ class InventoryPdfExportService {
                 crossAxisAlignment: pw.CrossAxisAlignment.end,
                 children: [
                   pw.Text(
-                    safeReportTitle.isEmpty ? 'STOCK REPORT' : safeReportTitle,
+                    payload.reportTitle.isEmpty
+                        ? 'STOCK REPORT'
+                        : payload.reportTitle,
                     style: pw.TextStyle(
                       fontSize: 10,
                       fontWeight: pw.FontWeight.bold,
@@ -227,9 +392,9 @@ class InventoryPdfExportService {
                     ),
                   ),
                   pw.Text(
-                    safePeriod.isEmpty
+                    payload.periodLabel.isEmpty
                         ? _dateLabel(reportTime)
-                        : '$safePeriod  |  ${_dateLabel(reportTime)}',
+                        : '${payload.periodLabel}  |  ${_dateLabel(reportTime)}',
                     style: const pw.TextStyle(
                       fontSize: 8,
                       color: PdfColors.grey700,
@@ -257,12 +422,12 @@ class InventoryPdfExportService {
           pw.SizedBox(height: 12),
           pw.Row(
             children: [
-              _summary('Products', '${items.length}'),
+              _summary('Products', '${payload.items.length}'),
               _summary('Units on hand', '$totalOnHand'),
-              _summary('Units sold', '$unitsSold'),
+              _summary('Units sold', '${payload.unitsSold}'),
               _summary('Low / out of stock', '$lowStockCount'),
-              _summary('Sales value', 'KES ${_money(revenue)}'),
-              _summary('Cost of goods sold', 'KES ${_money(cost)}',
+              _summary('Sales value', 'KES ${_money(payload.revenue)}'),
+              _summary('Cost of goods sold', 'KES ${_money(payload.cost)}',
                   isLast: true),
             ],
           ),
@@ -276,7 +441,7 @@ class InventoryPdfExportService {
             ),
           ),
           pw.SizedBox(height: 6),
-          if (items.isEmpty)
+          if (payload.items.isEmpty)
             pw.Container(
               padding: const pw.EdgeInsets.all(14),
               decoration: pw.BoxDecoration(
@@ -322,10 +487,10 @@ class InventoryPdfExportService {
                     _headerCell('Reorder at', align: pw.TextAlign.right),
                   ],
                 ),
-                for (var idx = 0; idx < items.length; idx++)
+                for (var idx = 0; idx < payload.items.length; idx++)
                   _itemRow(
-                    items[idx],
-                    itemImages[items[idx].imageUrl.trim()],
+                    payload.items[idx],
+                    rawImages[payload.items[idx].imageKey],
                     shaded: idx.isOdd,
                   ),
               ],
@@ -381,7 +546,8 @@ class InventoryPdfExportService {
     final periodNote = periodLabel == null || periodLabel.trim().isEmpty
         ? ''
         : ' (${sanitizePdfText(periodLabel)})';
-    final shareText = 'JengaBiz $reportTitle$periodNote - ${items.length} products.';
+    final shareText =
+        'JengaBiz $reportTitle$periodNote - ${items.length} products.';
 
     if (debugShareOverride != null) {
       await debugShareOverride!(bytes, filename, subject, shareText);
@@ -407,7 +573,8 @@ class InventoryPdfExportService {
       } catch (_) {}
     }
     base ??= Directory.systemTemp;
-    final dir = Directory('${base.path}${Platform.pathSeparator}jengabiz_reports');
+    final dir =
+        Directory('${base.path}${Platform.pathSeparator}jengabiz_reports');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -437,15 +604,14 @@ class InventoryPdfExportService {
       throw StateError('Generated PDF document is empty.');
     }
 
-    File? exportFile;
+    Directory? exportDir;
     Object? sharePlusError;
     try {
-      final exportDir = await _resolveExportDirectory();
-      await _pruneOldExports(exportDir);
-      exportFile = File(
+      exportDir = await _resolveExportDirectory();
+      final exportFile = File(
         '${exportDir.path}${Platform.pathSeparator}$filename',
       );
-      await exportFile.writeAsBytes(bytes, flush: true);
+      await exportFile.writeAsBytes(bytes);
 
       final result = await SharePlus.instance.share(
         ShareParams(
@@ -461,11 +627,15 @@ class InventoryPdfExportService {
           title: subject,
         ),
       );
+      unawaited(_pruneOldExports(exportDir));
       if (result.status != ShareResultStatus.unavailable) {
         return;
       }
     } catch (e) {
       sharePlusError = e;
+      if (exportDir != null) {
+        unawaited(_pruneOldExports(exportDir));
+      }
     }
 
     try {
@@ -490,6 +660,166 @@ class InventoryPdfExportService {
       throw sharePlusError;
     }
     throw StateError('No system share or print handler was available.');
+  }
+
+  static final bool _isFlutterTest =
+      Platform.environment['FLUTTER_TEST'] == 'true';
+
+  /// Decodes raw image bytes natively via Flutter's C++ Skia codec at target
+  /// thumbnail dimensions (fast subsampling for multi-megapixel photos), falling
+  /// back to pure-Dart decoding when needed (including headless widget tests
+  /// where FakeAsync blocks ui.Image.toByteData), and converts RGBA pixels in
+  /// place into monochrome grayscale.
+  static Future<_GrayscaleRaster?> _decodeGrayscaleRasterFast(
+    Uint8List rawBytes, {
+    int maxSize = _thumbnailMaxSize,
+    bool cropSquare = true,
+    bool preserveAlpha = false,
+  }) async {
+    if (rawBytes.isEmpty) return null;
+    if (!_isFlutterTest) {
+      try {
+        final targetDim = math.max(maxSize, 1);
+        final codec = await ui.instantiateImageCodec(
+          rawBytes,
+          targetWidth: targetDim,
+        );
+        final frame = await codec.getNextFrame();
+        final image = frame.image;
+        final byteData =
+            await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        final srcWidth = image.width;
+        final srcHeight = image.height;
+        image.dispose();
+        codec.dispose();
+        if (byteData != null && srcWidth > 0 && srcHeight > 0) {
+          return _rgbaBufferToGrayscaleRaster(
+            byteData.buffer.asUint8List(),
+            srcWidth,
+            srcHeight,
+            maxSize: maxSize,
+            cropSquare: cropSquare,
+            preserveAlpha: preserveAlpha,
+          );
+        }
+      } catch (_) {}
+    }
+
+    return _runBackground(
+      () => _decodeGrayscaleRasterSync(
+        rawBytes,
+        maxSize: maxSize,
+        cropSquare: cropSquare,
+        preserveAlpha: preserveAlpha,
+      ),
+    );
+  }
+
+  static _GrayscaleRaster _rgbaBufferToGrayscaleRaster(
+    Uint8List rgba,
+    int srcWidth,
+    int srcHeight, {
+    required int maxSize,
+    required bool cropSquare,
+    required bool preserveAlpha,
+  }) {
+    if (!cropSquare || srcWidth == srcHeight) {
+      final out = Uint8List.fromList(rgba);
+      for (var i = 0; i + 3 < out.length; i += 4) {
+        final a = out[i + 3];
+        final lum =
+            ((299 * out[i] + 587 * out[i + 1] + 114 * out[i + 2]) ~/ 1000)
+                .clamp(0, 255);
+        if (preserveAlpha) {
+          out[i] = lum;
+          out[i + 1] = lum;
+          out[i + 2] = lum;
+        } else {
+          final composited =
+              a == 255 ? lum : ((lum * a + 255 * (255 - a)) ~/ 255);
+          out[i] = composited;
+          out[i + 1] = composited;
+          out[i + 2] = composited;
+          out[i + 3] = 255;
+        }
+      }
+      return _GrayscaleRaster(bytes: out, width: srcWidth, height: srcHeight);
+    }
+
+    final side = math.min(srcWidth, srcHeight);
+    final offsetX = (srcWidth - side) ~/ 2;
+    final offsetY = (srcHeight - side) ~/ 2;
+    final out = Uint8List(side * side * 4);
+    var dst = 0;
+    for (var y = 0; y < side; y++) {
+      var src = ((offsetY + y) * srcWidth + offsetX) * 4;
+      for (var x = 0; x < side; x++) {
+        final r = rgba[src];
+        final g = rgba[src + 1];
+        final b = rgba[src + 2];
+        final a = rgba[src + 3];
+        final lum = ((299 * r + 587 * g + 114 * b) ~/ 1000).clamp(0, 255);
+        final composited = preserveAlpha || a == 255
+            ? lum
+            : ((lum * a + 255 * (255 - a)) ~/ 255);
+        out[dst] = composited;
+        out[dst + 1] = composited;
+        out[dst + 2] = composited;
+        out[dst + 3] = preserveAlpha ? a : 255;
+        src += 4;
+        dst += 4;
+      }
+    }
+    return _GrayscaleRaster(bytes: out, width: side, height: side);
+  }
+
+  static _GrayscaleRaster? _decodeGrayscaleRasterSync(
+    Uint8List rawBytes, {
+    required int maxSize,
+    required bool cropSquare,
+    required bool preserveAlpha,
+  }) {
+    if (rawBytes.isEmpty) return null;
+    try {
+      final decoded = img.decodeImage(rawBytes);
+      if (decoded == null) return null;
+      final resized = cropSquare
+          ? img.copyResizeCropSquare(
+              decoded,
+              size: maxSize,
+              interpolation: img.Interpolation.average,
+            )
+          : (decoded.width > maxSize || decoded.height > maxSize)
+              ? img.copyResize(
+                  decoded,
+                  width: decoded.width >= decoded.height ? maxSize : null,
+                  height: decoded.height > decoded.width ? maxSize : null,
+                  interpolation: img.Interpolation.average,
+                )
+              : decoded;
+      final grayscale = img.grayscale(resized);
+      final rgba = Uint8List(grayscale.width * grayscale.height * 4);
+      var offset = 0;
+      for (final pixel in grayscale) {
+        final lum = pixel.r.round().clamp(0, 255);
+        final a = preserveAlpha ? pixel.a.round().clamp(0, 255) : 255;
+        final composited = preserveAlpha || a == 255
+            ? lum
+            : ((lum * a + 255 * (255 - a)) ~/ 255);
+        rgba[offset] = composited;
+        rgba[offset + 1] = composited;
+        rgba[offset + 2] = composited;
+        rgba[offset + 3] = a;
+        offset += 4;
+      }
+      return _GrayscaleRaster(
+        bytes: rgba,
+        width: grayscale.width,
+        height: grayscale.height,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Decodes raw image bytes, resizes them cleanly, and converts all pixels
@@ -518,13 +848,23 @@ class InventoryPdfExportService {
                 )
               : decoded;
       final grayscale = img.grayscale(resized);
-      return Uint8List.fromList(img.encodePng(grayscale));
+      return Uint8List.fromList(img.encodePng(grayscale, level: 1));
     } catch (_) {
       return null;
     }
   }
 
-  static Future<Map<String, pw.MemoryImage?>> _resolveProductImages({
+  static String _thumbCacheKey(String ownerId, String url) => '$ownerId|$url';
+
+  static void _cacheThumbnail(String key, _GrayscaleRaster raster) {
+    _thumbnailCache.remove(key);
+    _thumbnailCache[key] = raster;
+    while (_thumbnailCache.length > _maxMemoryCachedThumbnails) {
+      _thumbnailCache.remove(_thumbnailCache.keys.first);
+    }
+  }
+
+  static Future<Map<String, _GrayscaleRaster?>> _resolveProductImages({
     required List<StockItem> items,
     required String ownerId,
     required JengaApiService apiService,
@@ -535,71 +875,157 @@ class InventoryPdfExportService {
         .where((url) => url.isNotEmpty)
         .toSet()
         .toList();
-    final results = <String, pw.MemoryImage?>{};
-    for (var i = 0; i < uniqueUrls.length; i += _maxConcurrentImageLoads) {
-      final end = (i + _maxConcurrentImageLoads).clamp(0, uniqueUrls.length);
-      final chunk = uniqueUrls.sublist(i, end);
-      await Future.wait(
-        chunk.map((url) async {
-          final rawBytes = await _loadImageBytes(
+    final results = <String, _GrayscaleRaster?>{};
+    if (uniqueUrls.isEmpty) return results;
+
+    final uncachedUrls = <String>[];
+    for (final url in uniqueUrls) {
+      final key = _thumbCacheKey(ownerId, url);
+      final cached = _thumbnailCache[key];
+      if (cached != null) {
+        results[url] = cached;
+      } else {
+        uncachedUrls.add(url);
+      }
+    }
+    if (uncachedUrls.isEmpty) return results;
+
+    // Resolve local (data URIs and cached disk images) immediately in parallel,
+    // without consuming network budget.
+    final remoteUrls = <String>[];
+    final localRawFutures = <Future<void>>[];
+    for (final url in uncachedUrls) {
+      if (url.startsWith('data:image/')) {
+        localRawFutures.add(() async {
+          final raw = _decodeDataImageUri(url);
+          if (raw == null || raw.isEmpty) {
+            results[url] = null;
+            return;
+          }
+          final raster = await _decodeGrayscaleRasterFast(raw);
+          results[url] = raster;
+          if (raster != null) {
+            _cacheThumbnail(_thumbCacheKey(ownerId, url), raster);
+          }
+        }());
+      } else if (url.startsWith('stock-image:')) {
+        localRawFutures.add(() async {
+          final itemId = url.substring('stock-image:'.length);
+          if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(itemId)) {
+            results[url] = null;
+            return;
+          }
+          if (ownerId.isNotEmpty) {
+            try {
+              final cachedFile = await StockImageCacheService.instance
+                  .getImage(ownerId, itemId);
+              if (cachedFile != null) {
+                final bytes = await cachedFile.readAsBytes();
+                if (bytes.isNotEmpty) {
+                  final raster = await _decodeGrayscaleRasterFast(bytes);
+                  results[url] = raster;
+                  if (raster != null) {
+                    _cacheThumbnail(_thumbCacheKey(ownerId, url), raster);
+                  }
+                  return;
+                }
+              }
+            } catch (_) {}
+          }
+          remoteUrls.add(url);
+        }());
+      } else if (url.startsWith('http://') || url.startsWith('https://')) {
+        remoteUrls.add(url);
+      } else {
+        results[url] = null;
+      }
+    }
+    if (localRawFutures.isNotEmpty) {
+      await Future.wait(localRawFutures);
+    }
+
+    if (remoteUrls.isEmpty) return results;
+
+    // Fetch uncached remote URLs concurrently with a shared HttpClient and a
+    // strict total network deadline so poor connectivity never stalls exports.
+    final sharedClient = HttpClient()..connectionTimeout = _remoteImageTimeout;
+    final deadline = DateTime.now().add(_totalRemoteImageBudget);
+    var cursor = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero || cursor >= remoteUrls.length) {
+          return;
+        }
+        final url = remoteUrls[cursor++];
+        try {
+          final perItemTimeout =
+              remaining < _remoteImageTimeout ? remaining : _remoteImageTimeout;
+          final rawBytes = await _loadRemoteImageBytes(
             url: url,
             ownerId: ownerId,
             apiService: apiService,
             httpImageFetcher: httpImageFetcher,
-          );
+            sharedClient: sharedClient,
+          ).timeout(perItemTimeout, onTimeout: () => null);
           if (rawBytes == null || rawBytes.isEmpty) {
             results[url] = null;
-            return;
+            continue;
           }
-          final gray = toGrayscaleBytes(
-            rawBytes,
-            maxSize: 96,
-            cropSquare: true,
-          );
-          results[url] = gray == null ? null : pw.MemoryImage(gray);
-        }),
-      );
+          final raster = await _decodeGrayscaleRasterFast(rawBytes);
+          results[url] = raster;
+          if (raster != null) {
+            _cacheThumbnail(_thumbCacheKey(ownerId, url), raster);
+          }
+        } catch (_) {
+          results[url] = null;
+        }
+      }
     }
+
+    try {
+      final workerCount = math.min(_maxConcurrentImageLoads, remoteUrls.length);
+      await Future.wait(List.generate(workerCount, (_) => worker()))
+          .timeout(_totalRemoteImageBudget, onTimeout: () => const <void>[]);
+    } finally {
+      sharedClient.close(force: true);
+    }
+
     return results;
   }
 
-  static Future<Uint8List?> _loadImageBytes({
+  static Uint8List? _decodeDataImageUri(String url) {
+    final comma = url.indexOf(',');
+    if (comma < 0) return null;
+    try {
+      return Uint8List.fromList(base64Decode(url.substring(comma + 1)));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> _loadRemoteImageBytes({
     required String url,
     required String ownerId,
     required JengaApiService apiService,
+    required HttpClient sharedClient,
     PdfHttpImageFetcher? httpImageFetcher,
   }) async {
-    if (url.startsWith('data:image/')) {
-      final comma = url.indexOf(',');
-      if (comma < 0) return null;
-      try {
-        return Uint8List.fromList(base64Decode(url.substring(comma + 1)));
-      } catch (_) {
-        return null;
-      }
-    }
     if (url.startsWith('stock-image:')) {
       final itemId = url.substring('stock-image:'.length);
       if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(itemId)) return null;
-      if (ownerId.isNotEmpty) {
-        try {
-          final cached =
-              await StockImageCacheService.instance.getImage(ownerId, itemId);
-          if (cached != null) {
-            final bytes = await cached.readAsBytes();
-            if (bytes.isNotEmpty) return bytes;
-          }
-        } catch (_) {}
-      }
       try {
-        final remote =
-            await apiService.fetchStockImage(itemId).timeout(_remoteImageTimeout);
+        final remote = await apiService
+            .fetchStockImage(itemId)
+            .timeout(_remoteImageTimeout);
         if (remote != null && remote.isNotEmpty) {
           if (ownerId.isNotEmpty) {
-            try {
-              await StockImageCacheService.instance
-                  .saveImage(ownerId, itemId, remote);
-            } catch (_) {}
+            unawaited(
+              StockImageCacheService.instance
+                  .saveImage(ownerId, itemId, remote)
+                  .then<void>((_) {}, onError: (_) {}),
+            );
           }
           return remote;
         }
@@ -614,15 +1040,17 @@ class InventoryPdfExportService {
           return null;
         }
       }
-      return _fetchHttpImageBytes(url);
+      return _fetchHttpImageBytes(sharedClient, url);
     }
     return null;
   }
 
-  static Future<Uint8List?> _fetchHttpImageBytes(String url) async {
+  static Future<Uint8List?> _fetchHttpImageBytes(
+    HttpClient client,
+    String url,
+  ) async {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasAuthority) return null;
-    final client = HttpClient()..connectionTimeout = _remoteImageTimeout;
     try {
       final request = await client.getUrl(uri).timeout(_remoteImageTimeout);
       request.followRedirects = true;
@@ -647,8 +1075,6 @@ class InventoryPdfExportService {
       return bytes.isEmpty ? null : bytes;
     } catch (_) {
       return null;
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -670,8 +1096,8 @@ class InventoryPdfExportService {
       );
 
   static pw.TableRow _itemRow(
-    StockItem item,
-    pw.MemoryImage? image, {
+    _PdfItemSnapshot item,
+    pw.ImageProvider? image, {
     required bool shaded,
   }) =>
       pw.TableRow(
@@ -712,10 +1138,10 @@ class InventoryPdfExportService {
                     ),
                   ),
           ),
-          _bodyCell(sanitizePdfText(item.id, maxLength: 36)),
-          _bodyCell(sanitizePdfText(item.name, maxLength: 80), bold: true),
-          _bodyCell(sanitizePdfText(item.category, maxLength: 40)),
-          _bodyCell(sanitizePdfText(item.sku, maxLength: 40)),
+          _bodyCell(item.id),
+          _bodyCell(item.name, bold: true),
+          _bodyCell(item.category),
+          _bodyCell(item.sku),
           _bodyCell(_money(item.costPrice), align: pw.TextAlign.right),
           _bodyCell(_money(item.price), align: pw.TextAlign.right),
           _bodyCell('${item.stockRemaining}', align: pw.TextAlign.right),

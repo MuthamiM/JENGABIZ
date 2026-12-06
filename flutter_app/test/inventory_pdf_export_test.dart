@@ -239,4 +239,88 @@ void main() {
     expect(capturedFilename, matches(RegExp(r'^jengabiz-stock-\d{8}\.pdf$')));
     expect(capturedText, contains('0 products'));
   });
+
+  test('caches decoded thumbnails across exports and bounds slow remote image fetches',
+      () async {
+    InventoryPdfExportService.clearMemoryCaches();
+    addTearDown(InventoryPdfExportService.clearMemoryCaches);
+
+    final samplePng = _solidColorPng(45, 90, 180);
+    var fetchCalls = 0;
+    final cachedItems = [
+      StockItem(
+        id: 'fast_cached',
+        name: 'Fast Milk 500ml',
+        category: 'Dairy',
+        price: 70,
+        costPrice: 55,
+        stockRemaining: 30,
+        unitsSold: 12,
+        sku: 'MILK-1',
+        imageUrl: 'https://example.com/cached-thumb.png',
+      ),
+    ];
+
+    await InventoryPdfExportService.buildInventoryPdfBytes(
+      items: cachedItems,
+      shopName: 'Fast Shop',
+      revenue: 840,
+      cost: 660,
+      unitsSold: 12,
+      ownerId: 'owner_fast_cache',
+      httpImageFetcher: (_) async {
+        fetchCalls++;
+        return samplePng;
+      },
+    );
+    expect(fetchCalls, 1);
+
+    // Second export with same owner & image URL must hit memory cache without refetching.
+    await InventoryPdfExportService.buildInventoryPdfBytes(
+      items: cachedItems,
+      shopName: 'Fast Shop',
+      revenue: 840,
+      cost: 660,
+      unitsSold: 12,
+      ownerId: 'owner_fast_cache',
+      httpImageFetcher: (_) async {
+        fetchCalls++;
+        return samplePng;
+      },
+    );
+    expect(fetchCalls, 1);
+
+    // Uncached slow remote images must be bounded by the global deadline (~2.5s).
+    final slowItems = List<StockItem>.generate(
+      12,
+      (i) => StockItem(
+        id: 'slow_$i',
+        name: 'Slow Item $i',
+        category: 'General',
+        price: 100,
+        costPrice: 80,
+        stockRemaining: 5,
+        unitsSold: 1,
+        sku: 'SLW-$i',
+        imageUrl: 'https://example.com/slow-$i.png',
+      ),
+    );
+    final stopwatch = Stopwatch()..start();
+    final slowBytes = await InventoryPdfExportService.buildInventoryPdfBytes(
+      items: slowItems,
+      shopName: 'Timeout Bounded Shop',
+      revenue: 1200,
+      cost: 960,
+      unitsSold: 12,
+      ownerId: 'owner_timeout_test',
+      httpImageFetcher: (_) async {
+        await Future<void>.delayed(const Duration(seconds: 10));
+        return samplePng;
+      },
+    );
+    stopwatch.stop();
+
+    expect(utf8.decode(slowBytes.sublist(0, 5)), '%PDF-');
+    expect(stopwatch.elapsedMilliseconds, lessThan(4500));
+  });
 }

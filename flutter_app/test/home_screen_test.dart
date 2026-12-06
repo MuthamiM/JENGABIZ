@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -706,10 +707,14 @@ void main() {
 
     final exportedFilenames = <String>[];
     final exportedHeaders = <String>[];
+    Completer<void> activeExport = Completer<void>();
     InventoryPdfExportService.debugShareOverride =
         (bytes, filename, subject, text) async {
       exportedFilenames.add(filename);
       exportedHeaders.add(utf8.decode(bytes.sublist(0, 5)));
+      if (!activeExport.isCompleted) {
+        activeExport.complete();
+      }
     };
 
     final db = JengaDB.instance;
@@ -745,8 +750,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Export'));
+    await tester.pump();
+    await tester.runAsync(() => activeExport.future);
     await tester.pumpAndSettle();
 
+    activeExport = Completer<void>();
     await tester.pumpWidget(
       MaterialApp(
         home: StockScreen(
@@ -757,6 +765,8 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Export stock PDF'));
+    await tester.pump();
+    await tester.runAsync(() => activeExport.future);
     await tester.pumpAndSettle();
 
     expect(exportedFilenames, hasLength(2));
