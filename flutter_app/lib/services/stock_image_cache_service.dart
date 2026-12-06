@@ -122,7 +122,7 @@ class StockImageCacheService {
     _cachedImagesDirPath = null;
   }
 
-  Future<File> _fileFor(String ownerId, String itemId) async {
+  Future<String> _imagesDirPath() async {
     var imagesDirPath = _cachedImagesDirPath;
     if (imagesDirPath == null) {
       final directory = await getApplicationSupportDirectory();
@@ -136,6 +136,47 @@ class StockImageCacheService {
           .catchError((_) {});
       _cachedImagesDirPath = imagesDirPath;
     }
+    return imagesDirPath;
+  }
+
+  String _safeItemSlug(String itemId) {
+    final cleaned = itemId.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    if (cleaned.isNotEmpty && cleaned.length <= 96) return cleaned;
+    return sha256.convert(utf8.encode(itemId)).toString();
+  }
+
+  Future<File> _standaloneFileFor(
+    String ownerId,
+    String itemId, {
+    bool createDir = false,
+  }) async {
+    final imagesDirPath = await _imagesDirPath();
+    final safeItem = _safeItemSlug(itemId);
+    final trimmedOwner = ownerId.trim();
+    if (trimmedOwner.isEmpty) {
+      final itemsDir = Directory('$imagesDirPath/items');
+      if (createDir && !await itemsDir.exists()) {
+        await itemsDir.create(recursive: true);
+        await SecureLocalVault.instance
+            .enforcePrivatePermissions(itemsDir)
+            .catchError((_) {});
+      }
+      return File('${itemsDir.path}/$safeItem.img');
+    }
+    final ownerHash =
+        sha256.convert(utf8.encode(trimmedOwner)).toString().substring(0, 24);
+    final ownerDir = Directory('$imagesDirPath/owners/$ownerHash');
+    if (createDir && !await ownerDir.exists()) {
+      await ownerDir.create(recursive: true);
+      await SecureLocalVault.instance
+          .enforcePrivatePermissions(ownerDir)
+          .catchError((_) {});
+    }
+    return File('${ownerDir.path}/$safeItem.img');
+  }
+
+  Future<File> _fileFor(String ownerId, String itemId) async {
+    final imagesDirPath = await _imagesDirPath();
     final key =
         sha256.convert(utf8.encode(_cacheKey(ownerId, itemId))).toString();
     return File('$imagesDirPath/$key.img');
@@ -147,18 +188,23 @@ class StockImageCacheService {
     String itemId,
   ) async {
     try {
-      final file = await _fileFor(ownerId, itemId);
-      if (!await file.exists()) return null;
-      final bytes = await file.readAsBytes();
-      if (bytes.isNotEmpty &&
-          bytes.length <= _maxDiskImageBytes &&
-          isSupportedImageBytes(bytes)) {
-        if (!_memory.containsKey(memoryKey)) {
-          _remember(ownerId, itemId, bytes);
+      final candidates = <File>[
+        await _standaloneFileFor(ownerId, itemId),
+        await _fileFor(ownerId, itemId),
+      ];
+      for (final file in candidates) {
+        if (!await file.exists()) continue;
+        final bytes = await file.readAsBytes();
+        if (bytes.isNotEmpty &&
+            bytes.length <= _maxDiskImageBytes &&
+            isSupportedImageBytes(bytes)) {
+          if (!_memory.containsKey(memoryKey)) {
+            _remember(ownerId, itemId, bytes);
+          }
+          return file;
         }
-        return file;
+        await file.delete();
       }
-      await file.delete();
     } catch (_) {}
     return null;
   }
@@ -218,14 +264,17 @@ class StockImageCacheService {
   Future<File> saveImage(String ownerId, String itemId, List<int> bytes) async {
     final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
     _remember(ownerId, itemId, data);
-    final file = await _fileFor(ownerId, itemId);
-    final savedFile = await _writeAtomically(file, data);
+    // Store each stock item image in its own standalone file per owner & item.
+    final standalone =
+        await _standaloneFileFor(ownerId, itemId, createDir: true);
+    final savedFile = await _writeAtomically(standalone, data);
 
-    // Also persist to generic item-only cache so offline mode always works
+    // Also persist to standalone item-only cache so offline mode always works.
     if (ownerId.trim().isNotEmpty) {
       try {
-        final genericFile = await _fileFor('', itemId);
-        await _writeAtomically(genericFile, data);
+        final genericStandalone =
+            await _standaloneFileFor('', itemId, createDir: true);
+        await _writeAtomically(genericStandalone, data);
       } catch (_) {}
     }
     revision.value++;
@@ -235,11 +284,13 @@ class StockImageCacheService {
   Future<void> removeImage(String ownerId, String itemId) async {
     _memory.remove(_cacheKey(ownerId, itemId));
     _memory.remove(itemId);
-    final file = await _fileFor(ownerId, itemId);
-    if (await file.exists()) await file.delete();
-    if (ownerId.trim().isNotEmpty) {
-      final genericFile = await _fileFor('', itemId);
-      if (await genericFile.exists()) await genericFile.delete();
+    for (final file in <File>[
+      await _standaloneFileFor(ownerId, itemId),
+      await _fileFor(ownerId, itemId),
+      if (ownerId.trim().isNotEmpty) await _standaloneFileFor('', itemId),
+      if (ownerId.trim().isNotEmpty) await _fileFor('', itemId),
+    ]) {
+      if (await file.exists()) await file.delete();
     }
     revision.value++;
   }

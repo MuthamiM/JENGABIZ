@@ -29,7 +29,6 @@ class _StockScreenState extends State<StockScreen> {
       'All'; // 'All', 'In Stock', 'Low Stock', 'Out of Stock'
   StockSort _sort = StockSort.stockLow;
   bool _exportingPdf = false;
-  bool _syncingInventory = false;
 
   @override
   void initState() {
@@ -80,31 +79,6 @@ class _StockScreenState extends State<StockScreen> {
       }
     } catch (_) {
       // Keep the cached inventory visible and retry on the next app resume.
-    }
-  }
-
-  Future<void> _syncInventoryNow() async {
-    if (_syncingInventory) return;
-    setState(() => _syncingInventory = true);
-    var synced = false;
-    try {
-      synced = await JengaDB.instance.syncStockWithServer();
-      await JengaDB.instance.prefetchStockImages(forceRefresh: true);
-    } catch (_) {
-    } finally {
-      if (mounted) {
-        setState(() => _syncingInventory = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              synced
-                  ? 'Stock and product photos synced'
-                  : 'Could not reach server — showing saved stock',
-            ),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
     }
   }
 
@@ -413,20 +387,6 @@ class _StockScreenState extends State<StockScreen> {
         ),
         actions: [
           IconButton(
-            icon: _syncingInventory
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: kBlue,
-                    ),
-                  )
-                : const Icon(Icons.sync_rounded, color: kBlue),
-            tooltip: 'Sync stock & photos',
-            onPressed: _syncingInventory ? null : _syncInventoryNow,
-          ),
-          IconButton(
             icon: _exportingPdf
                 ? const SizedBox(
                     width: 18,
@@ -497,82 +457,77 @@ class _StockScreenState extends State<StockScreen> {
             ),
           ),
           Expanded(
-            child: RefreshIndicator(
-              color: kBlue,
-              onRefresh: _syncInventoryNow,
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                SliverToBoxAdapter(child: _statusFilters()),
-                SliverToBoxAdapter(child: _categoryFilters()),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Showing ${displayed.length} of ${allItems.length} items',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF706C81),
+            child: CustomScrollView(
+              slivers: [
+                  SliverToBoxAdapter(child: _statusFilters()),
+                  SliverToBoxAdapter(child: _categoryFilters()),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Showing ${displayed.length} of ${allItems.length} items',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF706C81),
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            _sortLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.end,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: kBlue,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _sortLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: kBlue,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(16, 2, 16, 6),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '+ restocks one unit  ·  − records one sale  ·  edit changes product details',
-                        style:
-                            TextStyle(fontSize: 10, color: Color(0xFF706C81)),
+                        ],
                       ),
                     ),
                   ),
-                ),
-                if (displayed.isEmpty)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: _emptyState(allItems.isEmpty),
-                  )
-                else
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                    sliver: SliverList(
-                      delegate: SliverChildBuilderDelegate(
-                        (context, index) => _buildItemCard(displayed[index]),
-                        childCount: displayed.length,
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(16, 2, 16, 6),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '+ restocks one unit  ·  − records one sale  ·  edit changes product details',
+                          style:
+                              TextStyle(fontSize: 10, color: Color(0xFF706C81)),
+                        ),
                       ),
                     ),
                   ),
+                  if (displayed.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _emptyState(allItems.isEmpty),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      sliver: SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => _buildItemCard(displayed[index]),
+                          childCount: displayed.length,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-          ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -932,8 +887,8 @@ class _StockScreenState extends State<StockScreen> {
     return CachedStockImage(
       key: ValueKey('img:${item.id}:${item.imageUrl}'),
       imageUrl: item.imageUrl,
-      ownerId: JengaDB.instance.currentUser?.id ??
-          JengaDB.instance.inventoryOwnerId,
+      ownerId:
+          JengaDB.instance.currentUser?.id ?? JengaDB.instance.inventoryOwnerId,
       itemName: item.name,
       category: item.category,
       width: 64,

@@ -1,10 +1,10 @@
 {
-  "version_name": "1.1.38",
-  "version_code": 49,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.38/JengaBiz-1.1.38.apk",
-  "sha256": "1fa7f4d23401277eaffc391662f3aee44af25fd876483f6bd86f10349c482286",
+  "version_name": "1.1.39",
+  "version_code": 50,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.39/JengaBiz-1.1.39.apk",
+  "sha256": "b3e17d608f2fae0446df4609896e09a7614b316d9c23b60a22b9f32e4656621e",
   "release_notes": [
-    "Continue app update downloads in the background even after exiting JengaBiz.",
-    "Add pull-to-refresh and manual stock photo sync, plus expanded Admin dashboard sections."
+    "Store each stock image in its own standalone phone cache and keep cached photos permanently.",
+    "Refresh home top sellers automatically when inventory sync finishes and fix landing HTML cache headers."
   ]
 }

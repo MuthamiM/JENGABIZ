@@ -415,12 +415,12 @@ class _CachedStockImageState extends State<CachedStockImage> {
   }
 
   void _onCacheUpdated() {
-    if (!mounted || _memoryBytes != null || _cachedFile != null) return;
+    if (!mounted) return;
     final key = _cacheItemKey;
     if (key == null) return;
     final ownerId = widget.ownerId ?? '';
     final mem = StockImageCacheService.instance.peekMemory(ownerId, key);
-    if (mem != null) {
+    if (mem != null && !identical(_memoryBytes, mem)) {
       _shimmerCapTimer?.cancel();
       _retryTimer?.cancel();
       setState(() {
@@ -494,17 +494,8 @@ class _CachedStockImageState extends State<CachedStockImage> {
           if (mem != null) _memoryBytes = mem;
           _finishedInitialLoad = true;
         });
-
-        // If offline or cache was refreshed within the last 6 hours, keep local.
-        if (!JengaApiService.instance.isOnline.value) return;
-        try {
-          final modTime = await localFile.lastModified();
-          if (DateTime.now().difference(modTime) < const Duration(hours: 6)) {
-            return;
-          }
-        } catch (_) {
-          return;
-        }
+        // Keep the standalone image permanently cached on the phone.
+        return;
       }
 
       if (!JengaApiService.instance.isOnline.value && localFile == null) {

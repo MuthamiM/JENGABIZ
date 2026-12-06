@@ -1199,6 +1199,13 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: JengaDB.instance.inventoryRevision,
+      builder: (context, _, __) => _buildHome(context),
+    );
+  }
+
+  Widget _buildHome(BuildContext context) {
     final db = JengaDB.instance;
     final user = db.currentUser;
     final items = db.items;
@@ -2260,6 +2267,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: JengaDB.instance.inventoryRevision,
+      builder: (context, _, __) => _buildAnalytics(context),
+    );
+  }
+
+  Widget _buildAnalytics(BuildContext context) {
     final db = JengaDB.instance;
     final items = db.items;
     final now = DateTime.now();
