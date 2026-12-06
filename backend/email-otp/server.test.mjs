@@ -1299,3 +1299,106 @@ test('SQLite at rest encrypts account PII, stock items, and blobs while enforcin
   }
 });
 
+test('admin overview filters accounts, stock, referrals, and chart buckets by date range', async () => {
+  const adminSalt = randomBytes(16).toString('hex');
+  const adminPassword = 'admin-secret-password';
+  const adminHash = scryptSync(adminPassword, Buffer.from(adminSalt, 'hex'), 64, {
+    N: 16384, r: 8, p: 1,
+  }).toString('hex');
+  const dayMs = 24 * 60 * 60 * 1000;
+  let clock = Date.parse('2026-12-06T10:00:00.000Z') - 40 * dayMs;
+
+  await withService({
+    apiKey: 'test-key',
+    fromEmail: 'verify@example.com',
+    hashSecret: 'test-hash-secret',
+    adminEmail: 'admin@mftechnologies.org',
+    adminPasswordSalt: adminSalt,
+    adminPasswordHash: adminHash,
+    now: () => clock,
+    makeOtp: () => '246810',
+    sendEmail: async () => {},
+  }, async (baseUrl) => {
+    async function registerAt(email, shopName, items) {
+      await post(baseUrl, '/email-auth/request-otp', { email });
+      const verification = await post(baseUrl, '/email-auth/verify-otp', {
+        email,
+        otp: '246810',
+      });
+      return post(baseUrl, '/email-auth/register', {
+        email,
+        verificationToken: verification.body.verificationToken,
+        name: shopName,
+        shopName,
+        phone: '',
+        password: 'correct horse battery',
+        items,
+      });
+    }
+
+    // 40 days ago: old shop
+    const oldAcc = await registerAt('oldshop@example.com', 'Old Shop', [{
+      id: 'old-1', name: 'Old Rice', category: 'Food', price: 100, costPrice: 70,
+      stockRemaining: 10, unitsSold: 5, sku: 'OLD-1', imageUrl: '', reorderLevel: 2,
+    }]);
+    assert.equal(oldAcc.status, 201);
+
+    // 2 days ago: recent shop
+    clock = Date.parse('2026-12-06T10:00:00.000Z') - 2 * dayMs;
+    const recentAcc = await registerAt('recentshop@example.com', 'Recent Shop', [{
+      id: 'rec-1', name: 'Recent Flour', category: 'Food', price: 200, costPrice: 150,
+      stockRemaining: 3, unitsSold: 8, sku: 'REC-1', imageUrl: '', reorderLevel: 5,
+    }]);
+    assert.equal(recentAcc.status, 201);
+
+    // Today
+    clock = Date.parse('2026-12-06T10:00:00.000Z');
+    const adminLogin = await post(baseUrl, '/email-auth/admin/login', {
+      email: 'admin@mftechnologies.org',
+      password: adminPassword,
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.body.sessionToken;
+
+    const sevenDay = await request(baseUrl, '/email-auth/admin/overview?range=7d', {
+      token: adminToken,
+    });
+    assert.equal(sevenDay.status, 200);
+    assert.equal(sevenDay.body.period.range, '7d');
+    assert.equal(sevenDay.body.period.granularity, 'day');
+    assert.equal(sevenDay.body.signups.length, 7);
+    assert.equal(sevenDay.body.totals.shops, 1);
+    assert.equal(sevenDay.body.totals.products, 1);
+    assert.equal(sevenDay.body.totals.unitsSold, 8);
+    assert.equal(sevenDay.body.allTimeTotals.shops, 2);
+    assert.equal(sevenDay.body.allTimeTotals.products, 2);
+    assert.equal(sevenDay.body.recentShops.length, 1);
+    assert.equal(sevenDay.body.recentShops[0].shopName, 'Recent Shop');
+
+    const todayOverview = await request(baseUrl, '/email-auth/admin/overview?range=today', {
+      token: adminToken,
+    });
+    assert.equal(todayOverview.status, 200);
+    assert.equal(todayOverview.body.period.granularity, 'hour');
+    assert.equal(todayOverview.body.signups.length, 6);
+    assert.equal(todayOverview.body.totals.shops, 0);
+
+    const customOldOnly = await request(
+      baseUrl,
+      '/email-auth/admin/overview?range=custom&from=2026-10-20&to=2026-11-10',
+      { token: adminToken },
+    );
+    assert.equal(customOldOnly.status, 200);
+    assert.equal(customOldOnly.body.period.range, 'custom');
+    assert.equal(customOldOnly.body.totals.shops, 1);
+    assert.equal(customOldOnly.body.recentShops[0].shopName, 'Old Shop');
+
+    const allTime = await request(baseUrl, '/email-auth/admin/overview?range=all', {
+      token: adminToken,
+    });
+    assert.equal(allTime.status, 200);
+    assert.equal(allTime.body.totals.shops, 2);
+    assert.equal(allTime.body.totals.products, 2);
+  });
+});
+

@@ -33,6 +33,7 @@
     inventory: { query: '', offset: 0 },
     referrals: { query: '', offset: 0 },
   };
+  const overviewFilter = { range: '6m', from: '', to: '' };
   let currentRows = [];
   let currentTotal = 0;
   let currentLimit = DEFAULT_PAGE_SIZE;
@@ -227,7 +228,12 @@
       pageContent.innerHTML = '<div class="loading-state"><span class="spinner"></span><span>Loading business data…</span></div>';
     }
     try {
-      const data = await request('/overview');
+      const params = new URLSearchParams({ range: overviewFilter.range });
+      if (overviewFilter.range === 'custom' && overviewFilter.from && overviewFilter.to) {
+        params.set('from', overviewFilter.from);
+        params.set('to', overviewFilter.to);
+      }
+      const data = await request(`/overview?${params.toString()}`);
       if (currentPage !== 'overview') return;
       const scrollY = window.scrollY;
       renderOverviewFromResult(data);
@@ -542,6 +548,10 @@
 
   function renderOverviewFromResult(data) {
     const t = data.totals;
+    const allT = data.allTimeTotals || t;
+    const period = data.period || { range: overviewFilter.range, label: 'Last 6 months', fromDate: '', toDate: '' };
+    if (!overviewFilter.from && period.fromDate) overviewFilter.from = period.fromDate;
+    if (!overviewFilter.to && period.toDate) overviewFilter.to = period.toDate;
     const shopIcon = '<path d="M3 10h18l-1 11H4L3 10zM2 10l2-7h16l2 7M9 21v-7h6v7"/>';
     const itemIcon = '<path d="M3 7l9-4 9 4-9 4-9-4zM3 7v10l9 4 9-4V7M12 11v10"/>';
     const qtyIcon = '<path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>';
@@ -550,18 +560,65 @@
     const kpi = (label, value, sub, path) => `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon">${icon(path)}</span></div><strong class="kpi-value">${number(value)}</strong><span class="kpi-foot">${sub}</span></article>`;
     const signupRows = data.signups || [];
     const max = Math.max(...signupRows.map((row) => Number(row.count)), 1);
+    const barColsClass = `cols-${Math.max(1, Math.min(14, signupRows.length || 6))}`;
     const signupChart = signupRows.map((row) => {
       const level = Math.max(0, Math.min(100, Math.ceil((Number(row.count) / max) * 10) * 10));
       return `<div class="bar-column"><span class="bar-count">${number(row.count)}</span><div class="bar-track"><div class="bar h${level}"></div></div><span class="bar-label">${escapeHtml(row.label)}</span></div>`;
     }).join('');
     const recentRows = (data.recentShops || []).map((user) => `<tr><td><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.shopName)}</small></td><td>${escapeHtml(user.email)}</td><td>${statusPill(user.status || 'active')}</td><td>${number(user.productCount)}</td><td>${date(user.createdAt)}</td></tr>`).join('');
     const lowRows = (data.lowStockItems || []).slice(0, 5).map((item) => `<div class="attention-row"><div><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.shopName)} · ${escapeHtml(item.category)}</small></div><span class="attention-quantity ${Number(item.stockRemaining) === 0 ? 'empty' : ''}">${number(item.stockRemaining)} left</span></div>`).join('');
-    pageContent.innerHTML = `${heading('Platform overview', 'Manage customer accounts and review the records saved across JengaBiz.', true)}
-      <div class="kpi-grid">${kpi('Customer accounts', t.shops, 'All registered shops', shopIcon)}${kpi('Active accounts', t.activeUsers, `${number(t.suspendedUsers)} suspended`, activeIcon)}${kpi('Products tracked', t.products, 'Across all customers', itemIcon)}${kpi('Units on hand', t.unitsOnHand, `${number(t.unitsSold)} recorded sold`, qtyIcon)}${kpi('Referral points', t.referralPoints, `${number(t.referrals)} completed referrals`, referralIcon)}</div>
-      <div class="dashboard-grid"><section class="panel"><header class="panel-header"><div><h2>Customer signups</h2><span class="panel-subtitle">Last six months</span></div><span class="chart-legend"><i></i> New accounts</span></header><div class="chart-wrap"><div class="bar-chart">${signupChart}</div></div></section>
-      ${panel('Inventory attention', 'Low and out-of-stock products', `<div class="stock-summary">${lowRows || '<div class="attention-empty">No low stock records.</div>'}</div>`, '<button class="text-link" data-go="inventory" type="button">View inventory</button>')}</div>
-      ${panel('Recently joined customers', 'Latest JengaBiz accounts', tableShell(['Customer / shop', 'Email', 'Status', 'Products', 'Joined'], recentRows, 'No customers registered yet.'), '<button class="text-link" data-go="users" type="button">Manage users</button>')}`;
+    const presetOptions = [
+      ['today', 'Today'],
+      ['7d', 'Last 7 days'],
+      ['30d', 'Last 30 days'],
+      ['3m', 'Last 3 months'],
+      ['6m', 'Last 6 months'],
+      ['12m', 'Last 12 months'],
+      ['ytd', 'Year to date'],
+      ['all', 'All time'],
+      ['custom', 'Custom range'],
+    ].map(([value, label]) => `<option value="${value}" ${overviewFilter.range === value ? 'selected' : ''}>${label}</option>`).join('');
+    const spanText = period.fromDate && period.toDate
+      ? `${date(period.fromDate)} – ${date(period.toDate)}`
+      : period.label;
+    const isAllTime = overviewFilter.range === 'all';
+    const customInputs = overviewFilter.range === 'custom'
+      ? `<div class="custom-date-group"><input class="date-input" id="overview-from" type="date" aria-label="Start date" value="${escapeHtml(overviewFilter.from || period.fromDate || '')}" /><span class="date-separator">–</span><input class="date-input" id="overview-to" type="date" aria-label="End date" value="${escapeHtml(overviewFilter.to || period.toDate || '')}" /><button class="small-button" id="overview-apply" type="button">Apply</button></div>`
+      : '';
+    const timestamp = new Intl.DateTimeFormat('en-KE', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date());
+    pageContent.innerHTML = `<div class="page-heading"><div><h1>Platform overview</h1><p>Manage customer accounts and review analytics for <strong>${escapeHtml(period.label)}</strong> (${escapeHtml(spanText)}).</p></div><div class="overview-heading-right"><div class="overview-filter-bar"><select class="filter-select" id="overview-range-filter" aria-label="Filter dashboard analytics by date range">${presetOptions}</select>${customInputs}</div><span class="date-caption">Updated ${timestamp}</span></div></div>
+      <div class="kpi-grid">${kpi('Customer accounts', t.shops, isAllTime ? 'All registered shops' : `Joined in period · ${number(allT.shops)} total`, shopIcon)}${kpi('Active accounts', t.activeUsers, isAllTime ? `${number(t.suspendedUsers)} suspended` : `${number(t.suspendedUsers)} suspended · ${number(allT.activeUsers)} active total`, activeIcon)}${kpi('Products tracked', t.products, isAllTime ? 'Across all customers' : `From joined shops · ${number(allT.products)} total`, itemIcon)}${kpi('Units on hand', t.unitsOnHand, isAllTime ? `${number(t.unitsSold)} recorded sold` : `${number(t.unitsSold)} sold · ${number(allT.unitsOnHand)} total`, qtyIcon)}${kpi('Referral points', t.referralPoints, isAllTime ? `${number(t.referrals)} completed referrals` : `${number(t.referrals)} referrals in range · ${number(allT.referralPoints)} total`, referralIcon)}</div>
+      <div class="dashboard-grid"><section class="panel"><header class="panel-header"><div><h2>Customer signups</h2><span class="panel-subtitle">${escapeHtml(period.label)} · ${escapeHtml(spanText)}</span></div><span class="chart-legend"><i></i> New accounts</span></header><div class="chart-wrap"><div class="bar-chart ${barColsClass}">${signupChart}</div></div></section>
+      ${panel('Inventory attention', isAllTime ? 'Low and out-of-stock products' : `Low stock (${number(t.outOfStock)} out, ${number(t.lowStock)} low)`, `<div class="stock-summary">${lowRows || '<div class="attention-empty">No low stock records in this window.</div>'}</div>`, '<button class="text-link" data-go="inventory" type="button">View inventory</button>')}</div>
+      ${panel('Recently joined customers', `Accounts created in ${period.label}`, tableShell(['Customer / shop', 'Email', 'Status', 'Products', 'Joined'], recentRows, 'No customers registered in this date window.'), '<button class="text-link" data-go="users" type="button">Manage users</button>')}`;
     pageContent.querySelectorAll('[data-go]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.go)));
+    document.getElementById('overview-range-filter')?.addEventListener('change', (event) => {
+      overviewFilter.range = event.target.value;
+      if (overviewFilter.range === 'custom') {
+        if (!overviewFilter.from) overviewFilter.from = period.fromDate || '';
+        if (!overviewFilter.to) overviewFilter.to = period.toDate || '';
+        renderOverviewFromResult(data);
+        if (overviewFilter.from && overviewFilter.to) {
+          void renderOverview({ showLoading: false });
+        }
+        return;
+      }
+      overviewFilter.from = '';
+      overviewFilter.to = '';
+      void renderOverview({ showLoading: false });
+    });
+    document.getElementById('overview-apply')?.addEventListener('click', () => {
+      const fromInput = document.getElementById('overview-from')?.value || '';
+      const toInput = document.getElementById('overview-to')?.value || '';
+      if (!fromInput || !toInput) {
+        showToast('Choose both a start date and end date.');
+        return;
+      }
+      overviewFilter.range = 'custom';
+      overviewFilter.from = fromInput;
+      overviewFilter.to = toInput;
+      void renderOverview({ showLoading: false });
+    });
   }
 
   document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));

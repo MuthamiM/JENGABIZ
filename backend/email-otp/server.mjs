@@ -609,7 +609,17 @@ export function createEmailOtpHandler({
             return json(response, 200, { success: true });
           }
           if (path === '/email-auth/admin/overview') {
-            return json(response, 200, { success: true, ...accounts.adminOverview({ nowMs: now() }) });
+            const url = new URL(request.url || '/', 'http://localhost');
+            return json(response, 200, {
+              success: true,
+              ...accounts.adminOverview({
+                nowMs: now(),
+                range: url.searchParams.get('range') || '6m',
+                from: url.searchParams.get('from') || '',
+                to: url.searchParams.get('to') || '',
+                months: url.searchParams.get('months'),
+              }),
+            });
           }
           if (path === '/email-auth/admin/users') {
             const url = new URL(request.url || '/', 'http://localhost');

@@ -1528,81 +1528,194 @@ export function createAccountStore(db, {
     `).all(accountId).map(decryptStockRow);
   }
 
-  function adminOverview({ nowMs = now(), months = 6 } = {}) {
-    const currentMonth = new Date(nowMs);
-    const monthStarts = Array.from({ length: months }, (_, index) => {
-      const month = new Date(Date.UTC(
-        currentMonth.getUTCFullYear(),
-        currentMonth.getUTCMonth() - (months - index - 1),
-        1,
-      ));
-      return {
-        key: month.toISOString().slice(0, 7),
-        label: month.toLocaleString('en', { month: 'short', timeZone: 'UTC' }),
-      };
-    });
-    const baseTotals = db.prepare(`
-      SELECT
-        (SELECT COUNT(*) FROM accounts) AS shops,
-        (SELECT COUNT(*) FROM accounts WHERE status = 'active') AS activeUsers,
-        (SELECT COUNT(*) FROM accounts WHERE status = 'suspended') AS suspendedUsers,
-        (SELECT COUNT(*) FROM stock_items) AS products,
-        (SELECT COUNT(*) FROM referral_rewards) AS referrals,
-        (SELECT COALESCE(SUM(points), 0) FROM referral_rewards) AS referralPoints
-    `).get();
-    const stockRows = db.prepare(`
-      SELECT s.account_id, s.id, s.name, s.category, s.price, s.cost_price,
-        s.stock_remaining, s.units_sold, s.sku, s.image_url, s.reorder_level,
-        s.payload_ciphertext, a.shop_name, a.shop_name_ciphertext
-      FROM stock_items s JOIN accounts a ON a.id = s.account_id
-    `).all();
-    let unitsOnHand = 0;
-    let unitsSold = 0;
-    let outOfStock = 0;
-    let lowStock = 0;
-    const lowStockCandidates = [];
-    for (const row of stockRows) {
-      const item = decryptStockRow(row);
-      const acc = decryptAccountRow({
-        id: row.account_id,
-        shop_name: row.shop_name,
-        shop_name_ciphertext: row.shop_name_ciphertext,
-      });
-      unitsOnHand += item.stockRemaining;
-      unitsSold += item.unitsSold;
-      if (item.stockRemaining === 0) outOfStock += 1;
-      else if (item.stockRemaining <= item.reorderLevel) lowStock += 1;
-      if (item.stockRemaining <= item.reorderLevel) {
-        lowStockCandidates.push({
-          name: item.name,
-          category: item.category,
-          stockRemaining: item.stockRemaining,
-          reorderLevel: item.reorderLevel,
-          shopName: acc.shopName,
+  function resolveOverviewWindow({ nowMs, range = '6m', from = '', to = '', months = null }) {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const endDate = new Date(nowMs);
+    const utcDayStart = (d) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0);
+    const utcMonthStart = (year, monthIndex) => Date.UTC(year, monthIndex, 1, 0, 0, 0, 0);
+    const fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+    const parseYmd = (value) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return null;
+      const ms = Date.parse(`${value.trim()}T00:00:00.000Z`);
+      return Number.isFinite(ms) ? ms : null;
+    };
+
+    const allowed = new Set(['today', '7d', '30d', '3m', '6m', '12m', 'ytd', 'all', 'custom']);
+    let effectiveRange = allowed.has(range) ? range : '6m';
+    if (months !== null && Number.isFinite(Number(months)) && range === '6m') {
+      const m = Math.max(1, Math.min(24, Math.floor(Number(months))));
+      if (m === 3) effectiveRange = '3m';
+      else if (m === 12) effectiveRange = '12m';
+    }
+
+    let startMs;
+    let endMs = nowMs;
+    let label = 'Last 6 months';
+
+    if (effectiveRange === 'today') {
+      startMs = utcDayStart(endDate);
+      label = 'Today';
+    } else if (effectiveRange === '7d') {
+      startMs = utcDayStart(new Date(nowMs - 6 * DAY_MS));
+      label = 'Last 7 days';
+    } else if (effectiveRange === '30d') {
+      startMs = utcDayStart(new Date(nowMs - 29 * DAY_MS));
+      label = 'Last 30 days';
+    } else if (effectiveRange === '3m') {
+      startMs = utcMonthStart(endDate.getUTCFullYear(), endDate.getUTCMonth() - 2);
+      label = 'Last 3 months';
+    } else if (effectiveRange === '12m') {
+      startMs = utcMonthStart(endDate.getUTCFullYear(), endDate.getUTCMonth() - 11);
+      label = 'Last 12 months';
+    } else if (effectiveRange === 'ytd') {
+      startMs = Date.UTC(endDate.getUTCFullYear(), 0, 1, 0, 0, 0, 0);
+      label = `Year ${endDate.getUTCFullYear()}`;
+    } else if (effectiveRange === 'all') {
+      const earliestAcc = db.prepare('SELECT MIN(created_at) AS minAt FROM accounts').get()?.minAt;
+      const earliestRef = db.prepare('SELECT MIN(created_at) AS minAt FROM referral_rewards').get()?.minAt;
+      const candidates = [
+        earliestAcc ? Date.parse(earliestAcc) : null,
+        earliestRef ? Number(earliestRef) : null,
+      ].filter((v) => Number.isFinite(v));
+      startMs = candidates.length
+        ? utcDayStart(new Date(Math.min(...candidates)))
+        : utcMonthStart(endDate.getUTCFullYear(), endDate.getUTCMonth() - 5);
+      label = 'All time';
+    } else if (effectiveRange === 'custom') {
+      const parsedFrom = parseYmd(from);
+      const parsedTo = parseYmd(to);
+      if (parsedFrom !== null && parsedTo !== null) {
+        const low = Math.min(parsedFrom, parsedTo);
+        const high = Math.max(parsedFrom, parsedTo);
+        startMs = low;
+        endMs = high + DAY_MS - 1;
+        label = low === high ? fmtDate(low) : `${fmtDate(low)} – ${fmtDate(high)}`;
+      } else {
+        effectiveRange = '6m';
+        startMs = utcMonthStart(endDate.getUTCFullYear(), endDate.getUTCMonth() - 5);
+      }
+    } else {
+      startMs = utcMonthStart(endDate.getUTCFullYear(), endDate.getUTCMonth() - 5);
+      label = 'Last 6 months';
+    }
+
+    const spanDays = Math.max(1, Math.ceil((endMs - startMs + 1) / DAY_MS));
+    const buckets = [];
+    let granularity = 'month';
+    if (effectiveRange === 'today' || spanDays === 1) {
+      granularity = 'hour';
+      const base = utcDayStart(new Date(startMs));
+      for (let i = 0; i < 6; i++) {
+        const bStart = base + i * 4 * 60 * 60 * 1000;
+        const bEnd = bStart + 4 * 60 * 60 * 1000 - 1;
+        buckets.push({
+          key: `h${i}`,
+          label: `${String(i * 4).padStart(2, '0')}h`,
+          startMs: bStart,
+          endMs: bEnd,
+          count: 0,
         });
       }
+    } else if (spanDays <= 14) {
+      granularity = 'day';
+      const firstDay = utcDayStart(new Date(startMs));
+      for (let i = 0; i < spanDays; i++) {
+        const dStart = firstDay + i * DAY_MS;
+        const d = new Date(dStart);
+        buckets.push({
+          key: fmtDate(dStart),
+          label: d.toLocaleString('en', { day: 'numeric', month: 'short', timeZone: 'UTC' }),
+          startMs: dStart,
+          endMs: dStart + DAY_MS - 1,
+          count: 0,
+        });
+      }
+    } else if (spanDays <= 60) {
+      granularity = 'day_group';
+      const numBuckets = Math.min(10, spanDays);
+      const firstDay = utcDayStart(new Date(startMs));
+      const totalSpan = Math.max(DAY_MS, utcDayStart(new Date(endMs)) + DAY_MS - firstDay);
+      const step = Math.ceil(totalSpan / numBuckets);
+      for (let i = 0; i < numBuckets; i++) {
+        const bStart = firstDay + i * step;
+        const bEnd = Math.min(firstDay + totalSpan - 1, bStart + step - 1);
+        if (bStart > endMs) break;
+        const d = new Date(bStart);
+        buckets.push({
+          key: `g${i}`,
+          label: d.toLocaleString('en', { day: 'numeric', month: 'short', timeZone: 'UTC' }),
+          startMs: bStart,
+          endMs: bEnd,
+          count: 0,
+        });
+      }
+    } else {
+      granularity = 'month';
+      const s = new Date(startMs);
+      const e = new Date(endMs);
+      const monthsList = [];
+      let y = s.getUTCFullYear();
+      let m = s.getUTCMonth();
+      const endY = e.getUTCFullYear();
+      const endM = e.getUTCMonth();
+      while (y < endY || (y === endY && m <= endM)) {
+        const mStart = Date.UTC(y, m, 1, 0, 0, 0, 0);
+        const mEnd = Date.UTC(y, m + 1, 1, 0, 0, 0, 0) - 1;
+        const d = new Date(mStart);
+        monthsList.push({
+          key: d.toISOString().slice(0, 7),
+          label: d.toLocaleString('en', { month: 'short', timeZone: 'UTC' }),
+          startMs: mStart,
+          endMs: mEnd,
+          count: 0,
+        });
+        m += 1;
+        if (m >= 12) {
+          m = 0;
+          y += 1;
+        }
+      }
+      if (monthsList.length <= 12) {
+        buckets.push(...monthsList);
+      } else {
+        const step = Math.ceil(monthsList.length / 12);
+        for (let i = 0; i < monthsList.length; i += step) {
+          const slice = monthsList.slice(i, i + step);
+          buckets.push({
+            key: `${slice[0].key}..${slice[slice.length - 1].key}`,
+            label: slice[0].label,
+            startMs: slice[0].startMs,
+            endMs: slice[slice.length - 1].endMs,
+            count: 0,
+          });
+        }
+      }
     }
-    const lowStockItems = lowStockCandidates
-      .sort((a, b) =>
-        (a.stockRemaining === 0 ? 0 : 1) - (b.stockRemaining === 0 ? 0 : 1) ||
-        a.stockRemaining - b.stockRemaining ||
-        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
-      )
-      .slice(0, 8);
-    const firstMonth = `${monthStarts[0].key}-01T00:00:00.000Z`;
-    const signups = db.prepare(`
-      SELECT substr(created_at, 1, 7) AS month, COUNT(*) AS count
-      FROM accounts WHERE created_at >= ?
-      GROUP BY substr(created_at, 1, 7)
-    `).all(firstMonth);
-    const signupsByMonth = new Map(signups.map((row) => [row.month, Number(row.count)]));
-    const recentShops = db.prepare(`
-      SELECT a.id, a.name, a.shop_name, a.name_ciphertext, a.shop_name_ciphertext,
-        a.email, a.county, a.county_ciphertext, a.status, a.created_at AS createdAt,
-        (SELECT COUNT(*) FROM stock_items s WHERE s.account_id = a.id) AS productCount
-      FROM accounts a ORDER BY a.created_at DESC LIMIT 6
+
+    return {
+      range: effectiveRange,
+      label,
+      fromDate: fmtDate(startMs),
+      toDate: fmtDate(Math.min(nowMs, endMs)),
+      startMs,
+      endMs,
+      granularity,
+      buckets,
+    };
+  }
+
+  function adminOverview({ nowMs = now(), range = '6m', from = '', to = '', months = null } = {}) {
+    const windowInfo = resolveOverviewWindow({ nowMs, range, from, to, months });
+    const { startMs, endMs, buckets } = windowInfo;
+
+    const allAccounts = db.prepare(`
+      SELECT id, name, shop_name, name_ciphertext, shop_name_ciphertext,
+        email, county, county_ciphertext, status, created_at AS createdAt
+      FROM accounts
+      ORDER BY created_at DESC
     `).all().map((row) => {
       const acc = decryptAccountRow(row);
+      const createdAtMs = Date.parse(row.createdAt);
       return {
         id: row.id,
         name: acc.name,
@@ -1611,10 +1724,86 @@ export function createAccountStore(db, {
         county: acc.county,
         status: row.status,
         createdAt: row.createdAt,
-        productCount: Number(row.productCount),
+        createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : 0,
       };
     });
-    const recentReferrals = db.prepare(`
+
+    const inRangeAccounts = allAccounts.filter(
+      (acc) => acc.createdAtMs >= startMs && acc.createdAtMs <= endMs,
+    );
+    const inRangeAccountIds = new Set(inRangeAccounts.map((acc) => acc.id));
+
+    for (const acc of inRangeAccounts) {
+      for (const bucket of buckets) {
+        if (acc.createdAtMs >= bucket.startMs && acc.createdAtMs <= bucket.endMs) {
+          bucket.count += 1;
+          break;
+        }
+      }
+    }
+
+    const stockRows = db.prepare(`
+      SELECT s.account_id, s.id, s.name, s.category, s.price, s.cost_price,
+        s.stock_remaining, s.units_sold, s.sku, s.image_url, s.reorder_level,
+        s.payload_ciphertext, a.shop_name, a.shop_name_ciphertext
+      FROM stock_items s JOIN accounts a ON a.id = s.account_id
+    `).all();
+    const productCountByAccount = new Map();
+    const summarizeStock = (accountIdFilter) => {
+      let products = 0;
+      let unitsOnHand = 0;
+      let unitsSold = 0;
+      let outOfStock = 0;
+      let lowStock = 0;
+      const candidates = [];
+      for (const row of stockRows) {
+        if (!accountIdFilter) {
+          productCountByAccount.set(
+            row.account_id,
+            (productCountByAccount.get(row.account_id) ?? 0) + 1,
+          );
+        }
+        if (accountIdFilter && !accountIdFilter.has(row.account_id)) continue;
+        const item = decryptStockRow(row);
+        const acc = decryptAccountRow({
+          id: row.account_id,
+          shop_name: row.shop_name,
+          shop_name_ciphertext: row.shop_name_ciphertext,
+        });
+        products += 1;
+        unitsOnHand += item.stockRemaining;
+        unitsSold += item.unitsSold;
+        if (item.stockRemaining === 0) outOfStock += 1;
+        else if (item.stockRemaining <= item.reorderLevel) lowStock += 1;
+        if (item.stockRemaining <= item.reorderLevel) {
+          candidates.push({
+            name: item.name,
+            category: item.category,
+            stockRemaining: item.stockRemaining,
+            reorderLevel: item.reorderLevel,
+            shopName: acc.shopName,
+          });
+        }
+      }
+      candidates.sort((a, b) =>
+        (a.stockRemaining === 0 ? 0 : 1) - (b.stockRemaining === 0 ? 0 : 1) ||
+        a.stockRemaining - b.stockRemaining ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+      );
+      return {
+        products,
+        unitsOnHand,
+        unitsSold,
+        outOfStock,
+        lowStock,
+        lowStockItems: candidates.slice(0, 8),
+      };
+    };
+
+    const allStock = summarizeStock(null);
+    const rangeStock = windowInfo.range === 'all' ? allStock : summarizeStock(inRangeAccountIds);
+
+    const allReferrals = db.prepare(`
       SELECT r.points, r.created_at AS createdAt,
         referrer.id AS referrerId, referrer.shop_name AS referrerShop,
         referrer.shop_name_ciphertext AS referrerShopCiphertext,
@@ -1623,10 +1812,10 @@ export function createAccountStore(db, {
       FROM referral_rewards r
       JOIN accounts referrer ON referrer.id = r.referrer_account_id
       JOIN accounts referred ON referred.id = r.referred_account_id
-      ORDER BY r.created_at DESC LIMIT 6
+      ORDER BY r.created_at DESC
     `).all().map((row) => ({
-      points: row.points,
-      createdAt: row.createdAt,
+      points: Number(row.points),
+      createdAt: Number(row.createdAt),
       referrerShop: decryptAccountRow({
         id: row.referrerId,
         shop_name: row.referrerShop,
@@ -1638,24 +1827,72 @@ export function createAccountStore(db, {
         shop_name_ciphertext: row.referredShopCiphertext,
       }).shopName,
     }));
+
+    const inRangeReferrals = allReferrals.filter(
+      (r) => r.createdAt >= startMs && r.createdAt <= endMs,
+    );
+
+    const summarizeAccounts = (list) => ({
+      shops: list.length,
+      activeUsers: list.filter((a) => a.status === 'active').length,
+      suspendedUsers: list.filter((a) => a.status === 'suspended').length,
+    });
+    const allAccountStats = summarizeAccounts(allAccounts);
+    const rangeAccountStats = summarizeAccounts(inRangeAccounts);
+
+    const allReferralPoints = allReferrals.reduce((s, r) => s + r.points, 0);
+    const rangeReferralPoints = inRangeReferrals.reduce((s, r) => s + r.points, 0);
+
     const totals = {
-      shops: Number(baseTotals.shops),
-      activeUsers: Number(baseTotals.activeUsers),
-      suspendedUsers: Number(baseTotals.suspendedUsers),
-      products: Number(baseTotals.products),
-      unitsOnHand,
-      unitsSold,
-      outOfStock,
-      lowStock,
-      referrals: Number(baseTotals.referrals),
-      referralPoints: Number(baseTotals.referralPoints),
+      shops: rangeAccountStats.shops,
+      activeUsers: rangeAccountStats.activeUsers,
+      suspendedUsers: rangeAccountStats.suspendedUsers,
+      products: rangeStock.products,
+      unitsOnHand: rangeStock.unitsOnHand,
+      unitsSold: rangeStock.unitsSold,
+      outOfStock: rangeStock.outOfStock,
+      lowStock: rangeStock.lowStock,
+      referrals: inRangeReferrals.length,
+      referralPoints: rangeReferralPoints,
     };
+    const allTimeTotals = {
+      shops: allAccountStats.shops,
+      activeUsers: allAccountStats.activeUsers,
+      suspendedUsers: allAccountStats.suspendedUsers,
+      products: allStock.products,
+      unitsOnHand: allStock.unitsOnHand,
+      unitsSold: allStock.unitsSold,
+      outOfStock: allStock.outOfStock,
+      lowStock: allStock.lowStock,
+      referrals: allReferrals.length,
+      referralPoints: allReferralPoints,
+    };
+
+    const recentShops = inRangeAccounts.slice(0, 6).map((acc) => ({
+      id: acc.id,
+      name: acc.name,
+      shopName: acc.shopName,
+      email: acc.email,
+      county: acc.county,
+      status: acc.status,
+      createdAt: acc.createdAt,
+      productCount: productCountByAccount.get(acc.id) ?? 0,
+    }));
+
     return {
+      period: {
+        range: windowInfo.range,
+        label: windowInfo.label,
+        fromDate: windowInfo.fromDate,
+        toDate: windowInfo.toDate,
+        granularity: windowInfo.granularity,
+      },
       totals,
-      signups: monthStarts.map((month) => ({ ...month, count: signupsByMonth.get(month.key) ?? 0 })),
+      allTimeTotals,
+      signups: buckets.map(({ key, label, count }) => ({ key, label, count })),
       recentShops,
-      lowStockItems,
-      recentReferrals,
+      lowStockItems: rangeStock.lowStockItems,
+      recentReferrals: inRangeReferrals.slice(0, 6),
     };
   }
 
