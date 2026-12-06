@@ -30,9 +30,14 @@
   let currentPage = 'overview';
   const recordState = {
     users: { query: '', status: 'all', offset: 0 },
+    shops: { query: '', county: 'all', offset: 0 },
     inventory: { query: '', offset: 0 },
     referrals: { query: '', offset: 0 },
+    devices: { query: '', status: 'all', offset: 0 },
+    media: { query: '', filter: 'all', offset: 0 },
+    security: { query: '', offset: 0 },
   };
+  let blobImageUrls = [];
   const overviewFilter = { range: '6m', from: '', to: '' };
   let currentRows = [];
   let currentTotal = 0;
@@ -121,8 +126,11 @@
 
   function setPageChrome(page) {
     const labels = {
-      overview: 'Overview', users: 'User accounts', inventory: 'Inventory',
-      referrals: 'Referrals', exports: 'Data exports', admins: 'Admin access',
+      overview: 'Overview', users: 'User accounts', shops: 'Shops & counties',
+      inventory: 'Inventory', referrals: 'Referrals', devices: 'App installs',
+      messaging: 'Messaging & push', media: 'Media & TeleDrive',
+      security: 'Security & sessions', exports: 'Data exports',
+      admins: 'Admin access', system: 'System & releases',
     };
     document.getElementById('breadcrumb-current').textContent = labels[page] || 'Overview';
     document.querySelectorAll('.nav-item').forEach((button) => {
@@ -135,16 +143,54 @@
     scrim.classList.remove('open');
   }
 
+  function clearBlobUrls() {
+    while (blobImageUrls.length) {
+      URL.revokeObjectURL(blobImageUrls.pop());
+    }
+  }
+
+  function formatBytes(value) {
+    const bytes = Number(value) || 0;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function hydrateProtectedImages(root = pageContent) {
+    if (!root || !token) return;
+    root.querySelectorAll('img[data-auth-img]').forEach((img) => {
+      const apiPath = img.getAttribute('data-auth-img');
+      if (!apiPath) return;
+      void fetch(`${API}${apiPath}`, {
+        headers: { authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      }).then((res) => (res.ok ? res.blob() : null)).then((blob) => {
+        if (!blob || !img.isConnected) return;
+        const url = URL.createObjectURL(blob);
+        blobImageUrls.push(url);
+        img.src = url;
+      }).catch(() => {});
+    });
+  }
+
   function setPage(page) {
     currentPage = page;
     requestNumber += 1;
+    clearBlobUrls();
     setPageChrome(page);
     if (page === 'overview') return void renderOverview();
     if (page === 'users') return void renderUsers();
+    if (page === 'shops') return void renderShops();
     if (page === 'inventory') return void renderInventory();
     if (page === 'referrals') return void renderReferrals();
+    if (page === 'devices') return void renderDevices();
+    if (page === 'messaging') return void renderMessaging();
+    if (page === 'media') return void renderMedia();
+    if (page === 'security') return void renderSecurity();
     if (page === 'exports') return renderExports();
     if (page === 'admins') return void renderAdmins();
+    if (page === 'system') return void renderSystem();
   }
 
   function heading(title, subtitle, updated = false) {
@@ -578,6 +624,332 @@
     } catch (error) { handleRequestError(error); }
   }
 
+  function metricCard(label, value, foot, iconPath) {
+    return `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon">${icon(iconPath)}</span></div><strong class="kpi-value">${typeof value === 'number' ? number(value) : escapeHtml(String(value))}</strong><span class="kpi-foot">${escapeHtml(foot)}</span></article>`;
+  }
+
+  async function renderShops() {
+    currentPage = 'shops';
+    setPageChrome('shops');
+    pageContent.innerHTML = `${heading('Shops & counties', 'Merchant footprints across Kenya, catalog valuations, and regional performance.')}<div id="shops-kpis" class="loading-state"><span class="spinner"></span><span>Loading shops directory…</span></div>`;
+    await loadShopsData();
+  }
+
+  async function loadShopsData() {
+    const serial = ++requestNumber;
+    const state = recordState.shops;
+    const limit = responsivePageSize(false);
+    const params = new URLSearchParams({ q: state.query, county: state.county, limit: String(limit), offset: String(state.offset) });
+    try {
+      const result = await request(`/shops?${params}`);
+      if (currentPage !== 'shops' || serial !== requestNumber) return;
+      const s = result.summary || {};
+      const shopIcon = '<path d="M3 10h18l-1 11H4L3 10zM2 10l2-7h16l2 7M9 21v-7h6v7"/>';
+      const pinIcon = '<path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0z"/><circle cx="12" cy="10" r="2"/>';
+      const moneyIcon = '<path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>';
+      const itemIcon = '<path d="M3 7l9-4 9 4-9 4-9-4zM3 7v10l9 4 9-4V7M12 11v10"/>';
+      const chips = [{ county: 'all', label: 'All counties', shops: s.totalShops || 0 }, ...(result.countyBreakdown || []).map((c) => ({ county: c.county, label: c.county, shops: c.shops }))];
+      const chipHtml = chips.map((c) => `<button class="county-chip ${state.county.toLowerCase() === c.county.toLowerCase() ? 'active' : ''}" data-county="${escapeHtml(c.county)}" type="button"><span>${escapeHtml(c.label)}</span><small>${number(c.shops)}</small></button>`).join('');
+      const rows = (result.items || []).map((shop) => `<tr><td><strong>${escapeHtml(shop.shopName)}</strong><small>${escapeHtml(shop.name)} · ${escapeHtml(shop.email)}</small></td><td>${escapeHtml([shop.county, shop.country].filter(Boolean).join(', ') || 'Unspecified')}</td><td>${phoneCell(shop.phone)}</td><td>${installPill(shop)}</td><td class="number-cell">${number(shop.productCount)}</td><td>${number(shop.imageCount)} / ${number(shop.productCount)}</td><td>KES ${number(shop.stockValue)}</td><td>${number(shop.unitsSold)}</td><td>${statusPill(shop.status)}</td><td><button class="small-button" data-open-shop-user="${escapeHtml(shop.id)}" type="button">Manage</button></td></tr>`).join('');
+      pageContent.innerHTML = `${heading('Shops & counties', 'Live merchant directory, Kenyan county distribution, and inventory valuation.')}
+        <div class="kpi-grid compact">${metricCard('Registered shops', s.totalShops || 0, 'Active + suspended merchants', shopIcon)}${metricCard('Counties reached', s.countiesActive || 0, 'Identified merchant counties', pinIcon)}${metricCard('Inventory value', `KES ${number(s.totalStockValue || 0)}`, 'Stock remaining × selling price', moneyIcon)}${metricCard('Products synced', s.totalProducts || 0, 'Total SKUs across shops', itemIcon)}</div>
+        ${panel('County breakdown', 'Filter merchant shops by county', `<div class="county-chips">${chipHtml}</div>`)}
+        ${searchToolbar('Search shop, owner, email, phone, or county…', 'shops')}
+        ${panel('Merchant shops', `${number(result.total)} shops matching filter`, tableShell(['Shop & merchant', 'County', 'Phone', 'App install', 'Products', 'Photos', 'Stock value', 'Units sold', 'Status', 'Action'], rows, 'No shops match your filter.'))}
+        <div id="records-pagination">${pagination(Number(result.total) || 0, state.offset, Number(result.limit) || limit)}</div>`;
+      attachSearch(loadShopsData, 'shops');
+      attachPagination('shops', loadShopsData);
+      pageContent.querySelectorAll('[data-county]').forEach((btn) => btn.addEventListener('click', () => {
+        state.county = btn.dataset.county || 'all';
+        state.offset = 0;
+        void loadShopsData();
+      }));
+      pageContent.querySelectorAll('[data-open-shop-user]').forEach((btn) => btn.addEventListener('click', () => {
+        currentPage = 'users';
+        setPageChrome('users');
+        void renderUserDetails(btn.dataset.openShopUser);
+      }));
+    } catch (error) { handleRequestError(error); }
+  }
+
+  async function renderDevices() {
+    currentPage = 'devices';
+    setPageChrome('devices');
+    pageContent.innerHTML = `${heading('App installs & devices', 'Live Android fleet status, version adoption, FCM install verification, and update pushes.')}<div class="loading-state"><span class="spinner"></span><span>Loading registered devices…</span></div>`;
+    await loadDevicesData();
+  }
+
+  async function loadDevicesData() {
+    const serial = ++requestNumber;
+    const state = recordState.devices;
+    const limit = responsivePageSize(false);
+    const params = new URLSearchParams({ q: state.query, status: state.status, limit: String(limit), offset: String(state.offset) });
+    try {
+      const result = await request(`/devices?${params}`);
+      if (currentPage !== 'devices' || serial !== requestNumber) return;
+      const s = result.summary || {};
+      const latest = result.latestRelease;
+      const phoneIcon = '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>';
+      const checkIcon = '<path d="M20 6 9 17l-5-5"/>';
+      const warnIcon = '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>';
+      const versionBadges = (result.versionSummary || []).map((v) => `<span class="county-chip"><strong>${escapeHtml(v.label)}</strong><small>${number(v.installed)} installed · ${number(v.uninstalled)} uninstalled</small></span>`).join('');
+      const rows = (result.items || []).map((dev) => {
+        const badge = dev.status === 'installed'
+          ? (dev.isOutdated ? '<span class="status-pill low">Outdated</span>' : '<span class="status-pill">Installed</span>')
+          : '<span class="status-pill out">Uninstalled</span>';
+        return `<tr><td><strong>${escapeHtml(dev.shopName)}</strong><small>${escapeHtml(dev.name)} · ${escapeHtml(dev.email)}</small></td><td>${phoneCell(dev.phone)}<small>${escapeHtml(dev.county || '—')}</small></td><td><strong>${dev.appVersionCode ? `v${number(dev.appVersionCode)}` : 'Unknown'}</strong><small>${escapeHtml(dev.platform)} · token ${escapeHtml(dev.tokenHint)}</small></td><td>${badge}<small>${dev.lastCheckedAt ? `Checked ${date(dev.lastCheckedAt, true)}` : 'Unchecked'}</small></td><td>${date(dev.updatedAt, true)}</td><td><button class="small-button" data-probe-account="${escapeHtml(dev.accountId)}" type="button">Check live</button></td></tr>`;
+      }).join('');
+      const searchIcon = '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>';
+      pageContent.innerHTML = `${heading('App installs & devices', latest ? `Latest release: v${escapeHtml(latest.versionName)} (build ${number(latest.versionCode)}). Probe FCM tokens and push updates.` : 'Android device fleet install tracking and FCM verification.')}
+        <div class="kpi-grid compact">${metricCard('Registered devices', s.totalDevices || 0, 'FCM push tokens tracked', phoneIcon)}${metricCard('Active installs', s.installedCount || 0, 'Verified reachable via FCM', checkIcon)}${metricCard('Uninstalled', s.uninstalledCount || 0, 'Detected UNREGISTERED tokens', warnIcon)}${metricCard('Outdated builds', s.outdatedCount || 0, latest ? `Below build v${number(latest.versionCode)}` : 'Waiting for manifest', phoneIcon)}</div>
+        ${panel('Version rollout breakdown', 'Installed vs uninstalled counts per build number', `<div class="county-chips">${versionBadges || '<span class="panel-subtitle">No registered device versions yet.</span>'}</div>`)}
+        <div class="table-toolbar"><label class="search-box">${icon(searchIcon)}<input id="record-search" type="search" value="${escapeHtml(state.query)}" placeholder="Search shop, owner, email, county, or v48…" autocomplete="off" /></label><select class="filter-select" id="device-status-filter" aria-label="Filter devices by install status"><option value="all" ${state.status === 'all' ? 'selected' : ''}>All devices</option><option value="installed" ${state.status === 'installed' ? 'selected' : ''}>Installed</option><option value="uninstalled" ${state.status === 'uninstalled' ? 'selected' : ''}>Uninstalled</option><option value="outdated" ${state.status === 'outdated' ? 'selected' : ''}>Outdated build</option></select></div>
+        <div class="page-tools"><div><button class="small-button" id="probe-all-devices" type="button">Check all installs via FCM</button> <button class="small-button" id="push-outdated-devices" type="button">Push update alert to outdated</button></div><span class="result-count">${number(result.total)} device(s)</span></div>
+        ${panel('Registered devices', 'Live FCM status per merchant device', tableShell(['Merchant / shop', 'Phone & county', 'Build & token hint', 'Install status', 'Last seen', 'Probe'], rows, 'No registered notification devices found.'))}
+        <div id="records-pagination">${pagination(Number(result.total) || 0, state.offset, Number(result.limit) || limit)}</div>`;
+      attachSearch(loadDevicesData, 'devices');
+      attachPagination('devices', loadDevicesData);
+      document.getElementById('device-status-filter')?.addEventListener('change', (e) => {
+        state.status = e.target.value;
+        state.offset = 0;
+        void loadDevicesData();
+      });
+      document.getElementById('probe-all-devices')?.addEventListener('click', (e) => void runDeviceInstallProbe(null, e.currentTarget));
+      document.getElementById('push-outdated-devices')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        if (!window.confirm('Send an update notification to all installed outdated devices?')) return;
+        btn.disabled = true;
+        btn.textContent = 'Sending…';
+        try {
+          const res = await request('/devices/push-update', { method: 'POST', body: '{}' });
+          showToast(`Pushed v${res.versionName} alert: ${number(res.sent)} sent, ${number(res.unregistered)} uninstalled, ${number(res.errors)} errors.`);
+          await loadDevicesData();
+        } catch (err) {
+          showToast(err.message || 'Could not send update pushes.');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Push update alert to outdated';
+        }
+      });
+      pageContent.querySelectorAll('[data-probe-account]').forEach((btn) => btn.addEventListener('click', (e) => void runDeviceInstallProbe(btn.dataset.probeAccount, e.currentTarget)));
+    } catch (error) { handleRequestError(error); }
+  }
+
+  async function runDeviceInstallProbe(accountId, button) {
+    const orig = button ? button.textContent : '';
+    if (button) { button.disabled = true; button.textContent = 'Checking…'; }
+    try {
+      const res = await request('/check-installs', { method: 'POST', body: JSON.stringify(accountId ? { accountId } : {}) });
+      showToast(`Checked ${number(res.checked)} device(s): ${number(res.installed)} installed, ${number(res.uninstalled)} uninstalled.`);
+      await loadDevicesData();
+    } catch (err) {
+      showToast(err.message || 'Install probe failed.');
+    } finally {
+      if (button) { button.disabled = false; button.textContent = orig; }
+    }
+  }
+
+  async function renderMedia() {
+    currentPage = 'media';
+    setPageChrome('media');
+    pageContent.innerHTML = `${heading('Media & TeleDrive', 'Audit synced stock images, missing product photos, profile photos, and TeleDrive disk storage.')}<div class="loading-state"><span class="spinner"></span><span>Loading TeleDrive media inventory…</span></div>`;
+    await loadMediaData();
+  }
+
+  async function loadMediaData() {
+    const serial = ++requestNumber;
+    clearBlobUrls();
+    const state = recordState.media;
+    const limit = responsivePageSize(false);
+    const params = new URLSearchParams({ q: state.query, filter: state.filter, limit: String(limit), offset: String(state.offset) });
+    try {
+      const result = await request(`/media?${params}`);
+      if (currentPage !== 'media' || serial !== requestNumber) return;
+      const s = result.summary || {};
+      const photoIcon = '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/>';
+      const diskIcon = '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>';
+      const warnIcon = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>';
+      const searchIcon = '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>';
+      const rows = (result.items || []).map((item) => {
+        const thumb = item.hasImage
+          ? `<img class="media-thumb" alt="" data-auth-img="/media/stock/${encodeURIComponent(item.accountId)}/${encodeURIComponent(item.itemId)}" />`
+          : '<div class="media-thumb-empty">NONE</div>';
+        const syncBadge = item.hasImage
+          ? (item.teledriveSaved ? '<span class="status-pill">TeleDrive + DB</span>' : '<span class="status-pill low">DB only</span>')
+          : '<span class="status-pill out">Missing photo</span>';
+        return `<tr><td>${thumb}</td><td><strong>${escapeHtml(item.itemName)}</strong><small>${escapeHtml(item.itemId)} · ${escapeHtml(item.category)}</small></td><td>${escapeHtml(item.shopName)}<small>${escapeHtml(item.accountEmail)}</small></td><td>${syncBadge}<small>${item.storagePath ? escapeHtml(item.storagePath) : 'No uploaded image recorded'}</small></td><td>${item.mimeType ? escapeHtml(item.mimeType) : '—'}<small>${item.bytes ? formatBytes(item.bytes) : '0 B'}</small></td><td>${item.updatedAt ? date(item.updatedAt, true) : '—'}</td></tr>`;
+      }).join('');
+      pageContent.innerHTML = `${heading('Media & TeleDrive', 'Verify every product image stored in TeleDrive and SQLite across merchant accounts.')}
+        <div class="kpi-grid compact">${metricCard('Synced stock photos', s.withPhotos || 0, `Out of ${number(s.totalItems || 0)} catalog products`, photoIcon)}${metricCard('Missing photos', s.missingPhotos || 0, 'Items showing fallback sample icon', warnIcon)}${metricCard('TeleDrive usage', formatBytes(s.teledriveBytes || 0), `${number(s.teledriveFiles || 0)} files on TeleDrive mount`, diskIcon)}${metricCard('Profile & security files', (s.profilePhotos || 0) + (s.securityCaptures || 0), `${number(s.profilePhotos)} profile · ${number(s.securityCaptures)} security`, photoIcon)}</div>
+        <div class="table-toolbar"><label class="search-box">${icon(searchIcon)}<input id="record-search" type="search" value="${escapeHtml(state.query)}" placeholder="Search product, shop, email, or item ID…" autocomplete="off" /></label><select class="filter-select" id="media-filter" aria-label="Filter media items"><option value="all" ${state.filter === 'all' ? 'selected' : ''}>All products</option><option value="synced" ${state.filter === 'synced' ? 'selected' : ''}>Synced photos only</option><option value="missing" ${state.filter === 'missing' ? 'selected' : ''}>Missing photos only</option></select></div>
+        ${panel('Stock photo sync status', `${number(result.total)} product media records`, tableShell(['Preview', 'Product', 'Shop', 'Storage status', 'Format & size', 'Updated'], rows, 'No stock media records found.'))}
+        <div id="records-pagination">${pagination(Number(result.total) || 0, state.offset, Number(result.limit) || limit)}</div>`;
+      attachSearch(loadMediaData, 'media');
+      attachPagination('media', loadMediaData);
+      document.getElementById('media-filter')?.addEventListener('change', (e) => {
+        state.filter = e.target.value;
+        state.offset = 0;
+        void loadMediaData();
+      });
+      hydrateProtectedImages(pageContent);
+    } catch (error) { handleRequestError(error); }
+  }
+
+  async function renderSecurity() {
+    currentPage = 'security';
+    setPageChrome('security');
+    pageContent.innerHTML = `${heading('Security & sessions', 'Monitor active customer/admin sessions, revoke compromised sessions, and inspect security captures.')}<div class="loading-state"><span class="spinner"></span><span>Loading security telemetry…</span></div>`;
+    await loadSecurityData();
+  }
+
+  async function loadSecurityData() {
+    const serial = ++requestNumber;
+    clearBlobUrls();
+    const state = recordState.security;
+    const limit = responsivePageSize(true);
+    const params = new URLSearchParams({ q: state.query, limit: String(limit), offset: String(state.offset) });
+    try {
+      const result = await request(`/security?${params}`);
+      if (currentPage !== 'security' || serial !== requestNumber) return;
+      const s = result.summary || {};
+      const lockIcon = '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/>';
+      const shieldIcon = '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>';
+      const camIcon = '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>';
+      const sessionRows = (result.activeAccountSessions || []).map((row) => `<tr><td><strong>${escapeHtml(row.shopName)}</strong><small>${escapeHtml(row.name)} · ${escapeHtml(row.email)}</small></td><td class="number-cell">${number(row.sessionCount)}</td><td>${row.lastSeenAt ? date(row.lastSeenAt, true) : '—'}</td><td>${date(row.maxExpiresAt, true)}</td><td>${statusPill(row.status)}</td><td><button class="danger-button" data-revoke-account="${escapeHtml(row.accountId)}" type="button">Revoke sessions</button></td></tr>`).join('');
+      const captureCards = (result.captures || []).map((cap) => `<article class="capture-card"><img alt="Security capture" data-auth-img="/media/security/${encodeURIComponent(cap.accountId)}/${encodeURIComponent(cap.id)}" /><div class="capture-meta"><strong>${escapeHtml(cap.shopName)}</strong><small>${escapeHtml(cap.email)}</small><small>${date(cap.capturedAt, true)} · #${number(cap.seq)}</small></div></article>`).join('');
+      pageContent.innerHTML = `${heading('Security & sessions', 'Live customer session controls and encrypted TeleDrive security capture audit.')}
+        <div class="kpi-grid compact">${metricCard('Customer sessions', s.activeCustomerSessions || 0, 'Active unexpired tokens', lockIcon)}${metricCard('Admin sessions', s.activeAdminSessions || 0, 'Signed-in administrator sessions', shieldIcon)}${metricCard('Suspended shops', s.suspendedAccounts || 0, 'Accounts currently blocked', lockIcon)}${metricCard('Security captures', s.totalCaptures || 0, 'Saved app-open captures', camIcon)}</div>
+        ${panel('Active merchant sessions', 'Force sign-out for any merchant account immediately', tableShell(['Merchant / shop', 'Sessions', 'Last seen', 'Expires', 'Status', 'Action'], sessionRows, 'No active merchant sessions.'))}
+        ${searchToolbar('Filter security captures by shop, name, or email…', 'security')}
+        ${panel('Recent security captures', `${number(result.total)} capture(s) stored`, `<div class="capture-grid">${captureCards || '<div class="table-empty">No security captures recorded.</div>'}</div>`)}
+        <div id="records-pagination">${pagination(Number(result.total) || 0, state.offset, Number(result.limit) || limit)}</div>`;
+      attachSearch(loadSecurityData, 'security');
+      attachPagination('security', loadSecurityData);
+      pageContent.querySelectorAll('[data-revoke-account]').forEach((btn) => btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.revokeAccount;
+        if (!window.confirm('Revoke all active login sessions for this merchant?')) return;
+        btn.disabled = true;
+        try {
+          const res = await request(`/users/${encodeURIComponent(accountId)}/revoke-sessions`, { method: 'POST', body: '{}' });
+          showToast(`Revoked ${number(res.revoked)} active session(s).`);
+          await loadSecurityData();
+        } catch (err) {
+          showToast(err.message || 'Could not revoke sessions.');
+          btn.disabled = false;
+        }
+      }));
+      hydrateProtectedImages(pageContent);
+    } catch (error) { handleRequestError(error); }
+  }
+
+  async function renderMessaging() {
+    currentPage = 'messaging';
+    setPageChrome('messaging');
+    pageContent.innerHTML = `${heading('Messaging & push campaigns', 'Reach opted-in merchants via email or target installed/outdated devices via Firebase push.')}<div class="loading-state"><span class="spinner"></span><span>Loading audience segments…</span></div>`;
+    try {
+      const data = await request('/messaging');
+      if (currentPage !== 'messaging') return;
+      const mailIcon = '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>';
+      const pushIcon = '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>';
+      const warnIcon = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>';
+      const channelSegments = {
+        email: [
+          { value: 'opted_in', label: `All opted-in merchants (${number(data.optedInAccounts)})` },
+          { value: 'uninstalled_opted_in', label: `Uninstalled app — opted-in recovery (${number(data.uninstalledOptedInCount)})` },
+        ],
+        push: [
+          { value: 'outdated_app', label: `Outdated app installs (${number(data.outdatedPushDevices)})` },
+          { value: 'installed_all', label: `All installed devices (${number(data.installedPushDevices)})` },
+        ],
+      };
+      const formBody = `<form class="compose-form" id="campaign-form">
+        <div class="compose-row">
+          <div class="field-group"><label for="campaign-channel">DELIVERY CHANNEL</label><select id="campaign-channel"><option value="email">Email (Resend · respects marketing opt-in)</option><option value="push">Push notification (Firebase FCM)</option></select></div>
+          <div class="field-group"><label for="campaign-segment">RECIPIENT SEGMENT</label><select id="campaign-segment"></select></div>
+        </div>
+        <div class="field-group"><label for="campaign-subject">SUBJECT / NOTIFICATION TITLE</label><input id="campaign-subject" type="text" maxlength="140" required placeholder="e.g. New JengaBiz app update ready — better photo sync" /></div>
+        <div class="field-group"><label for="campaign-message">MESSAGE BODY</label><textarea id="campaign-message" maxlength="2000" required placeholder="Write a clear message for merchants..."></textarea></div>
+        <div class="compose-actions"><span class="panel-subtitle" id="campaign-config-note">${data.emailConfigured ? 'Email ready' : 'Email not configured'} · ${data.pushConfigured ? 'FCM ready' : 'FCM not configured'}</span><button class="primary-button" id="campaign-submit" type="submit">Send campaign</button></div>
+      </form>`;
+      pageContent.innerHTML = `${heading('Messaging & push campaigns', 'Broadcast announcements or re-engage uninstalled merchants who opted in to marketing updates.')}
+        <div class="kpi-grid compact">${metricCard('Opted-in merchants', data.optedInAccounts || 0, `${number(data.optedOutAccounts || 0)} opted out`, mailIcon)}${metricCard('Uninstalled (opted in)', data.uninstalledOptedInCount || 0, 'Eligible for win-back emails', warnIcon)}${metricCard('Installed push devices', data.installedPushDevices || 0, 'Active Android FCM targets', pushIcon)}${metricCard('Outdated app devices', data.outdatedPushDevices || 0, data.latestRelease ? `Below v${escapeHtml(data.latestRelease.versionName)}` : 'Update target devices', pushIcon)}</div>
+        ${panel('Compose broadcast', 'Messages are sent only to active eligible accounts/devices', formBody)}
+        <div class="export-note"><strong>Compliance &amp; consent</strong><span>Email campaigns strictly filter to active accounts with <code>marketing_opt_in = true</code>. Push notifications update device install state automatically if FCM returns <code>UNREGISTERED</code>.</span></div>`;
+      const channelSelect = document.getElementById('campaign-channel');
+      const segmentSelect = document.getElementById('campaign-segment');
+      const syncSegments = () => {
+        const opts = channelSegments[channelSelect.value] || [];
+        segmentSelect.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
+      };
+      syncSegments();
+      channelSelect.addEventListener('change', syncSegments);
+      document.getElementById('campaign-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const channel = channelSelect.value;
+        const segment = segmentSelect.value;
+        const subject = document.getElementById('campaign-subject').value.trim();
+        const message = document.getElementById('campaign-message').value.trim();
+        if (!subject || !message) return showToast('Enter both subject and message.');
+        if (!window.confirm(`Send ${channel.toUpperCase()} campaign "${subject}" to ${segmentSelect.selectedOptions[0]?.textContent}?`)) return;
+        const submit = document.getElementById('campaign-submit');
+        submit.disabled = true;
+        submit.textContent = 'Sending…';
+        try {
+          const res = await request('/messaging/broadcast', {
+            method: 'POST',
+            body: JSON.stringify({ channel, segment, subject, message }),
+          });
+          showToast(`Campaign complete: ${number(res.sent)} sent, ${number(res.failed)} failed (out of ${number(res.targeted)} targeted).`);
+          await renderMessaging();
+        } catch (err) {
+          showToast(err.message || 'Campaign failed.');
+          submit.disabled = false;
+          submit.textContent = 'Send campaign';
+        }
+      });
+    } catch (error) { handleRequestError(error); }
+  }
+
+  async function renderSystem() {
+    currentPage = 'system';
+    setPageChrome('system');
+    pageContent.innerHTML = `${heading('System & releases', 'Live service readiness, latest Android APK manifest, SQLite table totals, and TeleDrive health.')}<div class="loading-state"><span class="spinner"></span><span>Inspecting live runtime…</span></div>`;
+    try {
+      const data = await request('/system');
+      if (currentPage !== 'system') return;
+      const t = data.tables || {};
+      const s = data.storage || {};
+      const integ = data.integrations || {};
+      const rel = data.release;
+      const runtime = data.runtime || {};
+      const checkIcon = '<path d="M20 6 9 17l-5-5"/>';
+      const diskIcon = '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>';
+      const pkgIcon = '<path d="M3 7l9-4 9 4-9 4-9-4zM3 7v10l9 4 9-4V7M12 11v10"/>';
+      const pill = (ok, onText = 'Configured', offText = 'Not set') => `<span class="status-pill ${ok ? '' : 'out'}">${ok ? onText : offText}</span>`;
+      const tableRows = [
+        ['Accounts', t.accounts], ['Active/total sessions', t.sessions], ['Admin accounts', t.adminUsers],
+        ['Admin sessions', t.adminSessions], ['Stock items', t.stockItems], ['Stock images', t.stockImages],
+        ['Profile photos', t.profileImages], ['Security captures', t.securityCaptures],
+        ['Notification devices', t.notificationDevices], ['Referral rewards', t.referralRewards],
+      ].map(([k, v]) => `<tr><td><strong>${escapeHtml(k)}</strong></td><td class="number-cell">${number(v)}</td></tr>`).join('');
+      pageContent.innerHTML = `${heading('System & releases', 'Live server diagnostics, release manifest, and storage infrastructure.')}
+        <div class="kpi-grid compact">${metricCard('Latest APK release', rel ? `v${rel.versionName}` : 'Unavailable', rel ? `Build ${number(rel.versionCode)}` : 'Manifest unreachable', pkgIcon)}${metricCard('TeleDrive files', s.fileCount || 0, formatBytes(s.totalBytes || 0), diskIcon)}${metricCard('DB records total', (t.accounts || 0) + (t.stockItems || 0) + (t.stockImages || 0), `${number(t.accounts)} accounts · ${number(t.stockItems)} items`, checkIcon)}${metricCard('Backend uptime', `${number(runtime.uptimeSeconds || 0)}s`, runtime.nodeVersion || 'Node.js', checkIcon)}</div>
+        <div class="dashboard-grid equal">
+          ${panel('Release manifest & integrations', 'Current OTA Android APK and provider readiness', `<dl class="detail-fields">
+            <div><dt>Version</dt><dd>${rel ? `v${escapeHtml(rel.versionName)} (build ${number(rel.versionCode)})` : 'Unavailable'}</dd></div>
+            <div><dt>Released</dt><dd>${rel?.releasedAt ? date(rel.releasedAt) : '—'}</dd></div>
+            <div><dt>APK URL</dt><dd class="hash-value">${escapeHtml(rel?.apkUrl || '—')}</dd></div>
+            <div><dt>SHA-256</dt><dd class="hash-value">${escapeHtml(rel?.sha256 || '—')}</dd></div>
+            <div><dt>Resend email OTP &amp; campaigns</dt><dd>${pill(integ.emailConfigured)}</dd></div>
+            <div><dt>Firebase FCM push &amp; install probe</dt><dd>${pill(integ.pushConfigured)}</dd></div>
+            <div><dt>SQLite at-rest encryption</dt><dd>${pill(integ.encryptionConfigured)}</dd></div>
+            <div><dt>TeleDrive storage mount</dt><dd>${pill(s.exists, 'Mounted & ready', s.teledriveConfigured ? 'Directory missing' : 'DB-only mode')}</dd></div>
+          </dl>`)}
+          ${panel('SQLite database table counts', 'Live record counts across core tables', tableShell(['Table', 'Rows'], tableRows))}
+        </div>`;
+    } catch (error) { handleRequestError(error); }
+  }
+
   function handleRequestError(error) {
     if (error.status === 401 || error.status === 403) {
       token = '';
@@ -711,9 +1083,15 @@
     try {
       if (currentPage === 'overview') await renderOverview({ showLoading: false });
       else if (currentPage === 'users') await loadUserRows();
+      else if (currentPage === 'shops') await loadShopsData();
       else if (currentPage === 'inventory') await loadInventoryRows();
       else if (currentPage === 'referrals') await loadReferralRows();
+      else if (currentPage === 'devices') await loadDevicesData();
+      else if (currentPage === 'messaging') await renderMessaging();
+      else if (currentPage === 'media') await loadMediaData();
+      else if (currentPage === 'security') await loadSecurityData();
       else if (currentPage === 'admins') await renderAdmins({ showLoading: false });
+      else if (currentPage === 'system') await renderSystem();
       else showToast('Your export options are up to date.');
     } finally {
       button.disabled = false;

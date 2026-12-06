@@ -32,9 +32,15 @@ const SYNC_NONCE_TTL_MS = 10 * 60 * 1000;
 const JENGABIZ_EMAIL_LOGO_URL = 'https://jengabiz.mftechnologies.org/assets/jengabiz_mark.png';
 const ADMIN_READ_PATHS = new Set([
   '/email-auth/admin/overview',
+  '/email-auth/admin/shops',
   '/email-auth/admin/users',
   '/email-auth/admin/inventory',
   '/email-auth/admin/referrals',
+  '/email-auth/admin/devices',
+  '/email-auth/admin/media',
+  '/email-auth/admin/security',
+  '/email-auth/admin/messaging',
+  '/email-auth/admin/system',
   '/email-auth/admin/admins',
   '/email-auth/admin/export',
 ]);
@@ -42,11 +48,32 @@ const ADMIN_LOGIN_PATH = '/email-auth/admin/login';
 const ADMIN_ME_PATH = '/email-auth/admin/me';
 const ADMIN_LOGOUT_PATH = '/email-auth/admin/logout';
 const ADMIN_CHECK_INSTALLS_PATH = '/email-auth/admin/check-installs';
+const ADMIN_PUSH_UPDATE_PATH = '/email-auth/admin/devices/push-update';
+const ADMIN_BROADCAST_PATH = '/email-auth/admin/messaging/broadcast';
+const ADMIN_MEDIA_STOCK_RE = /^\/email-auth\/admin\/media\/stock\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,128})$/;
+const ADMIN_MEDIA_PROFILE_RE = /^\/email-auth\/admin\/media\/profile\/([A-Za-z0-9_-]{1,128})$/;
+const ADMIN_MEDIA_SECURITY_RE = /^\/email-auth\/admin\/media\/security\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,128})$/;
+const ADMIN_REVOKE_SESSIONS_RE = /^\/email-auth\/admin\/users\/([A-Za-z0-9_-]{1,128})\/revoke-sessions$/;
 
 function isAdminRoute(path) {
   return ADMIN_READ_PATHS.has(path) || path === ADMIN_ME_PATH ||
     path === ADMIN_LOGOUT_PATH || path === ADMIN_CHECK_INSTALLS_PATH ||
+    path === ADMIN_PUSH_UPDATE_PATH || path === ADMIN_BROADCAST_PATH ||
+    ADMIN_MEDIA_STOCK_RE.test(path) || ADMIN_MEDIA_PROFILE_RE.test(path) ||
+    ADMIN_MEDIA_SECURITY_RE.test(path) || ADMIN_REVOKE_SESSIONS_RE.test(path) ||
     /^\/email-auth\/admin\/users\/[A-Za-z0-9_-]{1,128}(?:\/status)?$/.test(path);
+}
+
+function sendBinaryImage(response, storedImage, cacheControl = 'private, no-store') {
+  const imageData = Buffer.from(storedImage.imageData);
+  response.writeHead(200, {
+    'content-type': storedImage.mimeType,
+    'content-length': imageData.length,
+    'cache-control': cacheControl,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
+  response.end(imageData);
 }
 
 function isFcmUnregisteredError(error) {
@@ -150,6 +177,7 @@ export function createEmailOtpHandler({
   fromEmail = process.env.RESEND_FROM_EMAIL,
   hashSecret = process.env.OTP_HASH_SECRET || randomBytes(32).toString('hex'),
   sendEmail = sendResendEmail,
+  sendBroadcastEmail = sendResendMessage,
   sendPush = sendFirebasePush,
   probeDeviceInstall = probeFirebaseDevice,
   getLatestRelease,
@@ -295,7 +323,14 @@ export function createEmailOtpHandler({
       if (!Number.isSafeInteger(versionCode) || versionCode <= 0 || !versionName) {
         return null;
       }
-      cachedRelease = { versionCode, versionName };
+      cachedRelease = {
+        versionCode,
+        versionName,
+        apkUrl: typeof decoded?.apk_url === 'string' ? decoded.apk_url : '',
+        sha256: typeof decoded?.sha256 === 'string' ? decoded.sha256 : '',
+        releasedAt: typeof decoded?.released_at === 'string' ? decoded.released_at : '',
+        releaseNotes: Array.isArray(decoded?.release_notes) ? decoded.release_notes.slice(0, 6) : [],
+      };
       cachedReleaseExpiresAt = currentTime + 60_000;
       return cachedRelease;
     } catch {
@@ -420,6 +455,10 @@ export function createEmailOtpHandler({
       const securityListMatch = path === '/email-auth/security/captures';
       const adminUserMatch = path.match(/^\/email-auth\/admin\/users\/([A-Za-z0-9_-]{1,128})$/);
       const adminStatusMatch = path.match(/^\/email-auth\/admin\/users\/([A-Za-z0-9_-]{1,128})\/status$/);
+      const adminRevokeSessionsMatch = path.match(ADMIN_REVOKE_SESSIONS_RE);
+      const adminMediaStockMatch = path.match(ADMIN_MEDIA_STOCK_RE);
+      const adminMediaProfileMatch = path.match(ADMIN_MEDIA_PROFILE_RE);
+      const adminMediaSecurityMatch = path.match(ADMIN_MEDIA_SECURITY_RE);
       if (request.method === 'GET' && path === '/health') {
         return json(response, 200, { status: 'ok' });
       }
@@ -458,7 +497,9 @@ export function createEmailOtpHandler({
           : ['GET', 'PUT', 'DELETE'].includes(request.method))
         : (profileCollectionMatch || profileCollectionItemMatch)
           ? request.method === 'GET'
-        : path === ADMIN_LOGIN_PATH || path === ADMIN_LOGOUT_PATH || path === ADMIN_CHECK_INSTALLS_PATH
+        : path === ADMIN_LOGIN_PATH || path === ADMIN_LOGOUT_PATH ||
+            path === ADMIN_CHECK_INSTALLS_PATH || path === ADMIN_PUSH_UPDATE_PATH ||
+            path === ADMIN_BROADCAST_PATH || adminRevokeSessionsMatch !== null
           ? request.method === 'POST'
         : adminStatusMatch
           ? request.method === 'PATCH'
@@ -669,6 +710,15 @@ export function createEmailOtpHandler({
               ? json(response, 200, { success: true, ...details })
               : json(response, 404, { success: false, message: 'Customer account was not found.' });
           }
+          if (path === '/email-auth/admin/shops') {
+            const url = new URL(request.url || '/', 'http://localhost');
+            const result = accounts.adminShopsDirectory(url.searchParams.get('q') || '', {
+              county: url.searchParams.get('county') || '',
+              limit: url.searchParams.get('limit') || 25,
+              offset: url.searchParams.get('offset') || 0,
+            });
+            return json(response, 200, { success: true, ...result });
+          }
           if (path === '/email-auth/admin/inventory') {
             const url = new URL(request.url || '/', 'http://localhost');
             const result = accounts.adminInventory(url.searchParams.get('q') || '', {
@@ -689,6 +739,225 @@ export function createEmailOtpHandler({
             return json(response, 200, {
               success: true,
               ...result,
+            });
+          }
+          if (path === '/email-auth/admin/devices') {
+            const url = new URL(request.url || '/', 'http://localhost');
+            const latest = await resolveLatestRelease();
+            const result = accounts.adminDevices(url.searchParams.get('q') || '', {
+              status: url.searchParams.get('status') || 'all',
+              limit: url.searchParams.get('limit') || 25,
+              offset: url.searchParams.get('offset') || 0,
+              latestVersionCode: latest?.versionCode ?? null,
+            });
+            return json(response, 200, { success: true, latestRelease: latest, ...result });
+          }
+          if (path === ADMIN_PUSH_UPDATE_PATH) {
+            const latest = await resolveLatestRelease();
+            if (!latest) {
+              return json(response, 503, { success: false, message: 'Latest release manifest is unavailable right now.' });
+            }
+            const targetAccountId = typeof payload?.accountId === 'string' &&
+              /^[A-Za-z0-9_-]{1,128}$/.test(payload.accountId.trim())
+              ? payload.accountId.trim()
+              : null;
+            const devices = accounts.listAllNotificationDevices(targetAccountId).filter(
+              (device) =>
+                device.status === 'installed' &&
+                (device.appVersionCode == null || device.appVersionCode < latest.versionCode),
+            );
+            let sent = 0;
+            let unregistered = 0;
+            let errors = 0;
+            const checkedAt = now();
+            await Promise.all(devices.map(async (device) => {
+              try {
+                const ok = await sendPush(device.token, {
+                  title: `Update JengaBiz to v${latest.versionName}`,
+                  body: `Version ${latest.versionName} is ready. Open Profile → Check for updates to install.`,
+                  data: {
+                    type: 'update',
+                    route: 'update',
+                    versionCode: String(latest.versionCode),
+                    versionName: latest.versionName,
+                    actionLabel: 'Update now',
+                  },
+                });
+                if (ok) {
+                  accounts.markDeviceUpdatePushed(device.token, latest.versionCode);
+                  accounts.markNotificationDeviceInstalled(device.token, checkedAt);
+                  sent += 1;
+                } else {
+                  errors += 1;
+                }
+              } catch (error) {
+                if (isFcmUnregisteredError(error)) {
+                  accounts.markNotificationDeviceUninstalled(device.accountId, device.token, checkedAt);
+                  unregistered += 1;
+                } else {
+                  errors += 1;
+                }
+              }
+            }));
+            return json(response, 200, {
+              success: true,
+              targeted: devices.length,
+              sent,
+              unregistered,
+              errors,
+              versionCode: latest.versionCode,
+              versionName: latest.versionName,
+            });
+          }
+          if (path === '/email-auth/admin/media') {
+            const url = new URL(request.url || '/', 'http://localhost');
+            const result = accounts.adminMedia(url.searchParams.get('q') || '', {
+              filter: url.searchParams.get('filter') || 'all',
+              limit: url.searchParams.get('limit') || 25,
+              offset: url.searchParams.get('offset') || 0,
+            });
+            return json(response, 200, { success: true, ...result });
+          }
+          if (adminMediaStockMatch) {
+            const stored = accounts.getStockImage(adminMediaStockMatch[1], adminMediaStockMatch[2]);
+            if (!stored) return json(response, 404, { success: false, message: 'Product image was not found.' });
+            return sendBinaryImage(response, stored);
+          }
+          if (adminMediaProfileMatch) {
+            const stored = accounts.getProfileImage(adminMediaProfileMatch[1]);
+            if (!stored) return json(response, 404, { success: false, message: 'Profile image was not found.' });
+            return sendBinaryImage(response, stored);
+          }
+          if (adminMediaSecurityMatch) {
+            const stored = accounts.getSecurityCaptureImage(adminMediaSecurityMatch[1], adminMediaSecurityMatch[2]);
+            if (!stored) return json(response, 404, { success: false, message: 'Security capture was not found.' });
+            return sendBinaryImage(response, stored);
+          }
+          if (path === '/email-auth/admin/security') {
+            const url = new URL(request.url || '/', 'http://localhost');
+            const result = accounts.adminSecurity(url.searchParams.get('q') || '', {
+              limit: url.searchParams.get('limit') || 25,
+              offset: url.searchParams.get('offset') || 0,
+            });
+            return json(response, 200, { success: true, ...result });
+          }
+          if (adminRevokeSessionsMatch) {
+            const revoked = accounts.revokeAccountSessions(adminRevokeSessionsMatch[1]);
+            if (revoked === null) {
+              return json(response, 404, { success: false, message: 'Customer account was not found.' });
+            }
+            return json(response, 200, { success: true, revoked });
+          }
+          if (path === '/email-auth/admin/messaging') {
+            const latest = await resolveLatestRelease();
+            const summary = accounts.adminMessagingSummary(latest?.versionCode ?? null);
+            return json(response, 200, {
+              success: true,
+              latestRelease: latest,
+              emailConfigured: Boolean(apiKey && fromEmail),
+              pushConfigured: Boolean(firebaseServiceAccount()),
+              ...summary,
+            });
+          }
+          if (path === ADMIN_BROADCAST_PATH) {
+            const channel = typeof payload?.channel === 'string' ? payload.channel.trim() : '';
+            const segment = typeof payload?.segment === 'string' ? payload.segment.trim() : '';
+            const subject = typeof payload?.subject === 'string' ? payload.subject.trim().slice(0, 140) : '';
+            const message = typeof payload?.message === 'string' ? payload.message.trim().slice(0, 2000) : '';
+            if (!['email', 'push'].includes(channel)) {
+              return json(response, 400, { success: false, message: 'Choose email or push channel.' });
+            }
+            const allowedSegments = channel === 'email'
+              ? ['opted_in', 'uninstalled_opted_in']
+              : ['installed_all', 'outdated_app'];
+            if (!allowedSegments.includes(segment)) {
+              return json(response, 400, { success: false, message: 'Choose a valid recipient segment for this channel.' });
+            }
+            if (!subject || !message) {
+              return json(response, 400, { success: false, message: 'Subject/title and message body are required.' });
+            }
+            if (channel === 'email' && (!apiKey || !fromEmail)) {
+              return json(response, 503, { success: false, message: 'Email delivery is not configured on this server.' });
+            }
+            const latest = await resolveLatestRelease();
+            const recipients = accounts.listMessagingRecipients(segment, latest?.versionCode ?? null);
+            let sent = 0;
+            let failed = 0;
+            const checkedAt = now();
+            if (channel === 'email') {
+              await Promise.all(recipients.map(async (recipient) => {
+                try {
+                  const formatted = buildCampaignEmail({
+                    subject,
+                    message,
+                    recipientName: recipient.name,
+                    shopName: recipient.shopName,
+                  });
+                  await sendBroadcastEmail({
+                    apiKey,
+                    fromEmail,
+                    to: recipient.email,
+                    subject: formatted.subject,
+                    text: formatted.text,
+                    html: formatted.html,
+                  });
+                  sent += 1;
+                } catch {
+                  failed += 1;
+                }
+              }));
+            } else {
+              await Promise.all(recipients.map(async (recipient) => {
+                try {
+                  const ok = await sendPush(recipient.token, {
+                    title: subject,
+                    body: message,
+                    data: {
+                      type: segment === 'outdated_app' ? 'update' : 'announcement',
+                      route: segment === 'outdated_app' ? 'update' : 'notifications',
+                      ...(latest?.versionCode ? { versionCode: String(latest.versionCode), versionName: latest.versionName } : {}),
+                    },
+                  });
+                  if (ok) {
+                    accounts.markNotificationDeviceInstalled(recipient.token, checkedAt);
+                    sent += 1;
+                  } else {
+                    failed += 1;
+                  }
+                } catch (error) {
+                  if (isFcmUnregisteredError(error)) {
+                    accounts.markNotificationDeviceUninstalled(recipient.accountId, recipient.token, checkedAt);
+                  }
+                  failed += 1;
+                }
+              }));
+            }
+            return json(response, 200, {
+              success: true,
+              channel,
+              segment,
+              targeted: recipients.length,
+              sent,
+              failed,
+            });
+          }
+          if (path === '/email-auth/admin/system') {
+            const latest = await resolveLatestRelease();
+            const health = accounts.adminSystemHealth();
+            return json(response, 200, {
+              success: true,
+              release: latest,
+              ...health,
+              integrations: {
+                emailConfigured: Boolean(apiKey && fromEmail),
+                pushConfigured: Boolean(firebaseServiceAccount()),
+                encryptionConfigured: Boolean(dbEncryptionKey || keyFilePath),
+              },
+              runtime: {
+                nodeVersion: process.version,
+                uptimeSeconds: Math.round(process.uptime()),
+                serverTimeIso: new Date(now()).toISOString(),
+              },
             });
           }
           if (path === '/email-auth/admin/admins') {
@@ -778,15 +1047,7 @@ export function createEmailOtpHandler({
             }
             return json(response, 404, { success: false, message: 'Product image was not found.' });
           }
-          const imageData = Buffer.from(storedImage.imageData);
-          response.writeHead(200, {
-            'content-type': storedImage.mimeType,
-            'content-length': imageData.length,
-            'cache-control': 'public, max-age=86400',
-            'x-content-type-options': 'nosniff',
-          });
-          response.end(imageData);
-          return;
+          return sendBinaryImage(response, storedImage, 'public, max-age=86400');
         }
 
         const session = accounts.authenticate(bearer);
@@ -1593,6 +1854,55 @@ export function buildOtpEmail({
   return { subject, text, html };
 }
 
+export function buildCampaignEmail({
+  subject,
+  message,
+  recipientName = '',
+  shopName = '',
+  logoUrl = JENGABIZ_EMAIL_LOGO_URL,
+}) {
+  const safeSubject = escapeHtml(subject);
+  const safeName = escapeHtml(recipientName || shopName || 'JengaBiz Merchant');
+  const safeShop = shopName ? ` (${escapeHtml(shopName)})` : '';
+  const paragraphs = message
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#27243a;">${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+  const text = `Hello ${recipientName || shopName || 'Merchant'},\n\n${message}\n\n— JengaBiz · MF Technologies`;
+  const html = `<div style="margin:0;padding:24px 12px;background-color:#f4f7fc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#17162a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background-color:#ffffff;border:1px solid #e6ebf5;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:20px 28px;border-bottom:1px solid #f1f3f9;background-color:#ffffff;">
+        <table role="presentation" cellspacing="0" cellpadding="0">
+          <tr>
+            <td style="vertical-align:middle;padding-right:10px;">
+              <img src="${escapeHtml(logoUrl)}" width="28" height="28" alt="JengaBiz" style="display:block;border-radius:6px;" />
+            </td>
+            <td style="vertical-align:middle;font-size:16px;font-weight:700;color:#17162a;letter-spacing:-0.2px;">
+              JengaBiz
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:26px 28px;">
+        <h1 style="margin:0 0 14px;font-size:19px;line-height:1.3;font-weight:700;color:#17162a;">${safeSubject}</h1>
+        <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#4a475f;">Hi <strong>${safeName}</strong>${safeShop},</p>
+        ${paragraphs}
+        <p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:#777487;">You are receiving this because marketing updates are enabled in your JengaBiz profile.</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 28px;background-color:#fafbfe;border-top:1px solid #f1f3f9;font-size:11px;color:#777487;">
+        JengaBiz · MF Technologies · https://jengabiz.mftechnologies.org
+      </td>
+    </tr>
+  </table>
+</div>`.trim();
+  return { subject, text, html };
+}
+
 async function sendResendEmail({
   apiKey,
   fromEmail,
@@ -1601,6 +1911,17 @@ async function sendResendEmail({
   purpose = 'account_verification',
 }) {
   const { subject, text, html } = buildOtpEmail({ otp, purpose });
+  return sendResendMessage({ apiKey, fromEmail, to, subject, text, html });
+}
+
+async function sendResendMessage({
+  apiKey,
+  fromEmail,
+  to,
+  subject,
+  text,
+  html,
+}) {
   const body = JSON.stringify({
     from: fromEmail,
     to: [to],

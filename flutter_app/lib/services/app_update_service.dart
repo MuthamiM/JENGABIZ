@@ -27,6 +27,54 @@ class JengaBizRelease {
   final List<String> releaseNotes;
 }
 
+enum BackgroundDownloadPhase {
+  idle,
+  running,
+  paused,
+  completed,
+  failed,
+}
+
+class BackgroundDownloadState {
+  const BackgroundDownloadState({
+    required this.phase,
+    this.progress = 0.0,
+    this.verifiedPath,
+    this.errorMessage,
+  });
+
+  final BackgroundDownloadPhase phase;
+  final double progress;
+  final String? verifiedPath;
+  final String? errorMessage;
+
+  factory BackgroundDownloadState.fromMap(Map<Object?, Object?>? raw) {
+    if (raw == null) {
+      return const BackgroundDownloadState(phase: BackgroundDownloadPhase.idle);
+    }
+    final status = raw['status']?.toString() ?? 'idle';
+    final phase = switch (status) {
+      'running' => BackgroundDownloadPhase.running,
+      'paused' => BackgroundDownloadPhase.paused,
+      'completed' => BackgroundDownloadPhase.completed,
+      'failed' => BackgroundDownloadPhase.failed,
+      _ => BackgroundDownloadPhase.idle,
+    };
+    final rawProgress = raw['progress'];
+    final progress = rawProgress is num
+        ? rawProgress.toDouble().clamp(0.0, 1.0)
+        : 0.0;
+    final path = raw['path']?.toString();
+    final err = raw['error']?.toString();
+    return BackgroundDownloadState(
+      phase: phase,
+      progress: progress,
+      verifiedPath: path != null && path.isNotEmpty ? path : null,
+      errorMessage: err != null && err.isNotEmpty ? err : null,
+    );
+  }
+}
+
 class AppUpdateService {
   const AppUpdateService._();
   static const instance = AppUpdateService._();
@@ -141,6 +189,54 @@ class AppUpdateService {
         'installApk',
         {'path': path},
       );
+
+  Future<BackgroundDownloadState?> startBackgroundDownload(
+    JengaBizRelease release,
+  ) async {
+    try {
+      final raw = await _updateChannel.invokeMapMethod<String, dynamic>(
+        'startBackgroundDownload',
+        {
+          'url': release.apkUrl.toString(),
+          'versionCode': release.versionCode,
+          'versionName': release.versionName,
+          'sha256': release.sha256,
+        },
+      );
+      if (raw == null) return null;
+      return BackgroundDownloadState.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<BackgroundDownloadState?> backgroundDownloadStatus(
+    JengaBizRelease release,
+  ) async {
+    try {
+      final raw = await _updateChannel.invokeMapMethod<String, dynamic>(
+        'getBackgroundDownloadStatus',
+        {
+          'versionCode': release.versionCode,
+          'sha256': release.sha256,
+        },
+      );
+      if (raw == null) return null;
+      return BackgroundDownloadState.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<String?> consumePendingInstallPath() async {
+    try {
+      final path =
+          await _updateChannel.invokeMethod<String>('consumePendingInstallPath');
+      return path != null && path.isNotEmpty ? path : null;
+    } on Object {
+      return null;
+    }
+  }
 
   Future<String> downloadAndVerify(
     JengaBizRelease release, {

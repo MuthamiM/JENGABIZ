@@ -698,6 +698,7 @@ class JengaDB {
       if (!saved) return false;
       await prefs.setBool(syncKey, false);
       hasUnsyncedStock.value = false;
+      prefetchStockImages();
       inventoryRevision.value++;
       return true;
     }
@@ -733,22 +734,25 @@ class JengaDB {
     return 'jengabiz_stock_sync_pending_$safeId';
   }
 
-  bool _prefetchingStockImages = false;
+  Future<void>? _prefetchFuture;
   bool _prefetchPendingRerun = false;
+  bool _prefetchPendingForce = false;
 
-  void prefetchStockImages() {
-    if (_prefetchingStockImages) {
+  Future<void> prefetchStockImages({bool forceRefresh = false}) {
+    final active = _prefetchFuture;
+    if (active != null) {
       _prefetchPendingRerun = true;
-      return;
+      if (forceRefresh) _prefetchPendingForce = true;
+      return active;
     }
     final owner = currentUser?.id ?? inventoryOwnerId ?? '';
     final api = JengaApiService.instance;
     final snapshot = List<StockItem>.from(items);
-    if (snapshot.isEmpty) return;
-    _prefetchingStockImages = true;
+    if (snapshot.isEmpty) return Future<void>.value();
     _prefetchPendingRerun = false;
+    _prefetchPendingForce = false;
 
-    unawaited(() async {
+    final future = () async {
       try {
         const concurrency = 6;
         var nextIndex = 0;
@@ -758,14 +762,16 @@ class JengaDB {
             final cacheKey =
                 StockImageCacheService.itemKeyForUrl(item.imageUrl);
             if (cacheKey == null) continue;
-            if (StockImageCacheService.instance.peekMemory(owner, cacheKey) !=
-                null) {
+            if (!forceRefresh &&
+                StockImageCacheService.instance.peekMemory(owner, cacheKey) !=
+                    null) {
               continue;
             }
             await StockImageCacheService.instance
                 .ensureCached(
                   ownerId: owner,
                   itemId: cacheKey,
+                  forceRefresh: forceRefresh,
                   fetcher: () {
                     if (item.imageUrl.startsWith('stock-image:')) {
                       return api.fetchStockImage(cacheKey);
@@ -785,13 +791,17 @@ class JengaDB {
           List.generate(concurrency, (_) => worker()),
         );
       } finally {
-        _prefetchingStockImages = false;
+        _prefetchFuture = null;
         if (_prefetchPendingRerun) {
+          final nextForce = _prefetchPendingForce;
           _prefetchPendingRerun = false;
-          prefetchStockImages();
+          _prefetchPendingForce = false;
+          unawaited(prefetchStockImages(forceRefresh: nextForce));
         }
       }
-    }());
+    }();
+    _prefetchFuture = future;
+    return future;
   }
 
   Future<void> _refreshStockWidget() async {

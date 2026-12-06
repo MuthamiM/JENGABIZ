@@ -7,8 +7,8 @@
     <meta name="theme-color" content="#1e6bff" />
     <title>Admin dashboard · JengaBiz</title>
     <link rel="icon" href="/assets/jengabiz_mark.png" />
-    <link rel="stylesheet" href="/admin/admin.css?v=4" />
-    <script src="/admin/admin.js?v=4" defer></script>
+    <link rel="stylesheet" href="/admin/admin.css?v=5" />
+    <script src="/admin/admin.js?v=5" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -26,17 +26,37 @@
           <button class="nav-item" data-page="users" type="button">
             <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM20 8v6M23 11h-6"/></svg></span><span>User accounts</span>
           </button>
+          <button class="nav-item" data-page="shops" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 10h18l-1 11H4L3 10zM2 10l2-7h16l2 7M9 21v-7h6v7"/></svg></span><span>Shops &amp; counties</span>
+          </button>
           <button class="nav-item" data-page="inventory" type="button">
             <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M9 9v11M15 9v11M4 14h16"/></svg></span><span>Inventory</span>
           </button>
           <button class="nav-item" data-page="referrals" type="button">
             <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9M5 12v7h7"/></svg></span><span>Referrals</span>
           </button>
+          <div class="nav-divider">OPERATIONS &amp; ENGAGEMENT</div>
+          <button class="nav-item" data-page="devices" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></span><span>App installs</span>
+          </button>
+          <button class="nav-item" data-page="messaging" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span>Messaging &amp; push</span>
+          </button>
+          <button class="nav-item" data-page="media" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg></span><span>Media &amp; TeleDrive</span>
+          </button>
+          <div class="nav-divider">GOVERNANCE &amp; SYSTEM</div>
+          <button class="nav-item" data-page="security" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg></span><span>Security &amp; sessions</span>
+          </button>
           <button class="nav-item" data-page="exports" type="button">
             <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 17v4h16v-4"/></svg></span><span>Data exports</span>
           </button>
           <button class="nav-item" data-page="admins" type="button">
             <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4"/></svg></span><span>Admin access</span>
+          </button>
+          <button class="nav-item" data-page="system" type="button">
+            <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span><span>System &amp; releases</span>
           </button>
         </nav>
 

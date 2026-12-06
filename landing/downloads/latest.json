@@ -1,10 +1,10 @@
 {
-  "version_name": "1.1.37",
-  "version_code": 48,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.37/JengaBiz-1.1.37.apk",
-  "sha256": "1020fa91a1f81bfc9b035b51e08b57acabbd5804e3ba78d08fd13d0a6a3cad49",
+  "version_name": "1.1.38",
+  "version_code": 49,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.38/JengaBiz-1.1.38.apk",
+  "sha256": "1fa7f4d23401277eaffc391662f3aee44af25fd876483f6bd86f10349c482286",
   "release_notes": [
-    "Fix stock product image display, TeleDrive fallback recovery, and image retry caching.",
-    "Fix product photo MIME detection during uploads so gallery photos sync reliably."
+    "Continue app update downloads in the background even after exiting JengaBiz.",
+    "Add pull-to-refresh and manual stock photo sync, plus expanded Admin dashboard sections."
   ]
 }

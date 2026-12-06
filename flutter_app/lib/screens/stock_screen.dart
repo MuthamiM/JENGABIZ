@@ -29,6 +29,7 @@ class _StockScreenState extends State<StockScreen> {
       'All'; // 'All', 'In Stock', 'Low Stock', 'Out of Stock'
   StockSort _sort = StockSort.stockLow;
   bool _exportingPdf = false;
+  bool _syncingInventory = false;
 
   @override
   void initState() {
@@ -79,6 +80,31 @@ class _StockScreenState extends State<StockScreen> {
       }
     } catch (_) {
       // Keep the cached inventory visible and retry on the next app resume.
+    }
+  }
+
+  Future<void> _syncInventoryNow() async {
+    if (_syncingInventory) return;
+    setState(() => _syncingInventory = true);
+    var synced = false;
+    try {
+      synced = await JengaDB.instance.syncStockWithServer();
+      await JengaDB.instance.prefetchStockImages(forceRefresh: true);
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _syncingInventory = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              synced
+                  ? 'Stock and product photos synced'
+                  : 'Could not reach server — showing saved stock',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
     }
   }
 
@@ -387,6 +413,20 @@ class _StockScreenState extends State<StockScreen> {
         ),
         actions: [
           IconButton(
+            icon: _syncingInventory
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: kBlue,
+                    ),
+                  )
+                : const Icon(Icons.sync_rounded, color: kBlue),
+            tooltip: 'Sync stock & photos',
+            onPressed: _syncingInventory ? null : _syncInventoryNow,
+          ),
+          IconButton(
             icon: _exportingPdf
                 ? const SizedBox(
                     width: 18,
@@ -457,8 +497,12 @@ class _StockScreenState extends State<StockScreen> {
             ),
           ),
           Expanded(
-            child: CustomScrollView(
-              slivers: [
+            child: RefreshIndicator(
+              color: kBlue,
+              onRefresh: _syncInventoryNow,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
                 SliverToBoxAdapter(child: _statusFilters()),
                 SliverToBoxAdapter(child: _categoryFilters()),
                 SliverToBoxAdapter(
@@ -525,7 +569,8 @@ class _StockScreenState extends State<StockScreen> {
                       ),
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
           ),
         ],

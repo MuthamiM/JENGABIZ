@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:duka_ledger/main.dart';
 import 'package:duka_ledger/screens/notifications_screen.dart';
+import 'package:duka_ledger/screens/update_screen.dart';
 import 'package:duka_ledger/services/api_service.dart';
 import 'package:duka_ledger/services/app_update_service.dart';
 import 'package:duka_ledger/services/db_service.dart';
@@ -412,6 +413,118 @@ void main() {
     expect(find.text('Total Revenue'), findsOneWidget);
     expect(find.text('3'), findsNothing);
     expect(find.text('6'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'UpdateScreen continues background APK download after exiting and resumes ready-to-install state',
+      (tester) async {
+    var statusCalls = 0;
+    var downloadPhase = 'idle';
+    final installedPaths = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.dukaledger.duka_ledger/app_update'),
+      (call) async {
+        switch (call.method) {
+          case 'getAppVersion':
+            return {'versionName': '1.1.37', 'versionCode': 48};
+          case 'canInstallApk':
+            return true;
+          case 'startBackgroundDownload':
+            downloadPhase = 'running';
+            return {'status': 'running', 'progress': 0.25};
+          case 'getBackgroundDownloadStatus':
+            statusCalls++;
+            if (downloadPhase == 'running') {
+              return {'status': 'running', 'progress': 0.42};
+            }
+            if (downloadPhase == 'completed') {
+              return {
+                'status': 'completed',
+                'progress': 1.0,
+                'path': '/cache/jengabiz_updates/jengabiz-update-49.apk',
+              };
+            }
+            return {'status': 'idle', 'progress': 0.0};
+          case 'installApk':
+            installedPaths.add(
+              (call.arguments as Map)['path'] as String,
+            );
+            return null;
+          default:
+            return null;
+        }
+      },
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.dukaledger.duka_ledger/app_update'),
+        null,
+      );
+    });
+
+    final release = JengaBizRelease(
+      versionName: '1.1.38',
+      versionCode: 49,
+      apkUrl: Uri.parse(
+        'https://jengabiz.mftechnologies.org/downloads/v1.1.38/JengaBiz-1.1.38.apk',
+      ),
+      sha256: 'b' * 64,
+      releaseNotes: const ['Background APK downloads survive exiting app.'],
+    );
+
+    var exited = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdateScreen(
+          initialRelease: release,
+          onBack: (_) => exited = true,
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    await tester.ensureVisible(find.text('Download & install'));
+    await tester.tap(find.text('Download & install'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 550));
+
+    expect(find.text('42%'), findsOneWidget);
+    expect(find.text('Continue in background'), findsOneWidget);
+    expect(statusCalls, greaterThan(0));
+
+    // Exit UpdateScreen while background download runs
+    await tester.ensureVisible(find.text('Continue in background'));
+    await tester.tap(find.text('Continue in background'));
+    await tester.pump();
+    expect(exited, isTrue);
+
+    // Unmount widget (simulating exiting app) and finish download in background
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    downloadPhase = 'completed';
+
+    // Reopen UpdateScreen later -> detects completed verified APK ready to install
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdateScreen(
+          initialRelease: release,
+          onBack: (_) {},
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.text('Install update'), findsOneWidget);
+    await tester.ensureVisible(find.text('Install update'));
+    await tester.tap(find.text('Install update'));
+    await tester.pump();
+    expect(installedPaths, ['/cache/jengabiz_updates/jengabiz-update-49.apk']);
     expect(tester.takeException(), isNull);
   });
 }

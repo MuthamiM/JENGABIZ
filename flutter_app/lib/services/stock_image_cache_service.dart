@@ -248,9 +248,12 @@ class StockImageCacheService {
     required String ownerId,
     required String itemId,
     required Future<Uint8List?> Function() fetcher,
+    bool forceRefresh = false,
   }) {
-    final mem = peekMemory(ownerId, itemId);
-    if (mem != null) return Future<Uint8List?>.value(mem);
+    if (!forceRefresh) {
+      final mem = peekMemory(ownerId, itemId);
+      if (mem != null) return Future<Uint8List?>.value(mem);
+    }
 
     final key = _cacheKey(ownerId, itemId);
     final existing = _inflightEnsure[key];
@@ -261,6 +264,7 @@ class StockImageCacheService {
       ownerId: ownerId,
       itemId: itemId,
       fetcher: fetcher,
+      forceRefresh: forceRefresh,
     );
     _inflightEnsure[key] = future;
     return future;
@@ -271,17 +275,20 @@ class StockImageCacheService {
     required String ownerId,
     required String itemId,
     required Future<Uint8List?> Function() fetcher,
+    bool forceRefresh = false,
   }) async {
     try {
-      final file = await getImage(ownerId, itemId);
-      if (file != null) {
-        try {
-          final bytes = await file.readAsBytes();
-          if (bytes.isNotEmpty) {
-            _remember(ownerId, itemId, bytes);
-            return bytes;
-          }
-        } catch (_) {}
+      if (!forceRefresh) {
+        final file = await getImage(ownerId, itemId);
+        if (file != null) {
+          try {
+            final bytes = await file.readAsBytes();
+            if (bytes.isNotEmpty) {
+              _remember(ownerId, itemId, bytes);
+              return bytes;
+            }
+          } catch (_) {}
+        }
       }
       final remoteBytes = await fetcher();
       if (remoteBytes != null &&

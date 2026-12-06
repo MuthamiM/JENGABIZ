@@ -35,9 +35,11 @@ class _UpdateScreenState extends State<UpdateScreen>
   String? _apkPath;
   String? _error;
   double? _downloadProgress;
+  bool _downloadPaused = false;
   bool _checking = true;
   bool _canInstall = false;
   bool _installing = false;
+  Timer? _bgPollTimer;
 
   bool get _isDownloading => _downloadProgress != null;
   bool get _isUpToDate => !_checking && _release == null && _error == null;
@@ -63,6 +65,7 @@ class _UpdateScreenState extends State<UpdateScreen>
 
   @override
   void dispose() {
+    _bgPollTimer?.cancel();
     _pulseCtrl.dispose();
     _spinCtrl.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -73,6 +76,10 @@ class _UpdateScreenState extends State<UpdateScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshInstallPermission());
+      final release = _release;
+      if (release != null) {
+        unawaited(_syncBackgroundDownload(release));
+      }
     }
   }
 
@@ -103,16 +110,20 @@ class _UpdateScreenState extends State<UpdateScreen>
       final currentVersionCode = _asInt(info['versionCode']);
       final currentVersion = info['versionName']?.toString() ?? 'Unknown';
       if (!mounted) return;
+      final resolvedRelease = latest != null &&
+              (currentVersionCode == null ||
+                  latest.versionCode > currentVersionCode)
+          ? latest
+          : null;
       setState(() {
         _installedVersion = currentVersion;
-        _release = latest != null &&
-                (currentVersionCode == null ||
-                    latest.versionCode > currentVersionCode)
-            ? latest
-            : null;
+        _release = resolvedRelease;
         _canInstall = canInstall;
         _checking = false;
       });
+      if (resolvedRelease != null) {
+        await _syncBackgroundDownload(resolvedRelease);
+      }
     } on Object {
       if (!mounted) return;
       setState(() {
@@ -120,6 +131,106 @@ class _UpdateScreenState extends State<UpdateScreen>
         _checking = false;
         _error = 'Could not check for updates. Please check your internet connection.';
       });
+      if (widget.initialRelease != null) {
+        await _syncBackgroundDownload(widget.initialRelease!);
+      }
+    }
+  }
+
+  Future<void> _syncBackgroundDownload(
+    JengaBizRelease release, {
+    bool autoInstallOnFinish = false,
+  }) async {
+    final bg = await AppUpdateService.instance.backgroundDownloadStatus(release);
+    if (!mounted || bg == null) return;
+    switch (bg.phase) {
+      case BackgroundDownloadPhase.completed:
+        _bgPollTimer?.cancel();
+        _bgPollTimer = null;
+        if (bg.verifiedPath != null) {
+          setState(() {
+            _apkPath = bg.verifiedPath;
+            _downloadProgress = null;
+            _downloadPaused = false;
+            _error = null;
+          });
+          if (autoInstallOnFinish && !_installing) {
+            await _launchVerifiedInstaller(bg.verifiedPath!);
+          }
+        }
+        break;
+      case BackgroundDownloadPhase.running:
+      case BackgroundDownloadPhase.paused:
+        setState(() {
+          _downloadProgress = bg.progress;
+          _downloadPaused = bg.phase == BackgroundDownloadPhase.paused;
+          _error = null;
+        });
+        _ensureBackgroundPolling(release,
+            autoInstallOnFinish: autoInstallOnFinish);
+        break;
+      case BackgroundDownloadPhase.failed:
+        _bgPollTimer?.cancel();
+        _bgPollTimer = null;
+        setState(() {
+          _downloadProgress = null;
+          _downloadPaused = false;
+          _error = bg.errorMessage ??
+              'Could not download the update. Check your connection and try again.';
+        });
+        break;
+      case BackgroundDownloadPhase.idle:
+        _bgPollTimer?.cancel();
+        _bgPollTimer = null;
+        if (_downloadProgress != null) {
+          setState(() {
+            _downloadProgress = null;
+            _downloadPaused = false;
+          });
+        }
+        break;
+    }
+  }
+
+  void _ensureBackgroundPolling(
+    JengaBizRelease release, {
+    required bool autoInstallOnFinish,
+  }) {
+    if (_bgPollTimer?.isActive == true) return;
+    _bgPollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) {
+        _bgPollTimer?.cancel();
+        _bgPollTimer = null;
+        return;
+      }
+      unawaited(_syncBackgroundDownload(
+        release,
+        autoInstallOnFinish: autoInstallOnFinish,
+      ));
+    });
+  }
+
+  Future<void> _launchVerifiedInstaller(String apkPath) async {
+    try {
+      setState(() => _installing = true);
+      await AppUpdateService.instance.installApk(apkPath);
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() {
+          _installing = false;
+          _error = error.code == 'install_permission_required'
+              ? 'Allow JengaBiz to install updates in Settings, then tap Install.'
+              : 'Could not start the installer. Please try again.';
+        });
+      }
+      await _refreshInstallPermission();
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _installing = false;
+          _error = 'Something went wrong. Please try again.';
+        });
+      }
     }
   }
 
@@ -153,7 +264,40 @@ class _UpdateScreenState extends State<UpdateScreen>
     try {
       var apkPath = _apkPath;
       if (apkPath == null) {
-        setState(() => _downloadProgress = 0);
+        setState(() {
+          _downloadProgress = 0;
+          _downloadPaused = false;
+        });
+        final bg =
+            await AppUpdateService.instance.startBackgroundDownload(release);
+        if (!mounted) return;
+        if (bg != null) {
+          if (bg.phase == BackgroundDownloadPhase.completed &&
+              bg.verifiedPath != null) {
+            setState(() {
+              _apkPath = bg.verifiedPath;
+              _downloadProgress = null;
+              _downloadPaused = false;
+            });
+            await _launchVerifiedInstaller(bg.verifiedPath!);
+            return;
+          }
+          if (bg.phase == BackgroundDownloadPhase.failed) {
+            setState(() {
+              _downloadProgress = null;
+              _downloadPaused = false;
+              _error = bg.errorMessage ??
+                  'Could not download the update. Check your connection and try again.';
+            });
+            return;
+          }
+          setState(() {
+            _downloadProgress = bg.progress;
+            _downloadPaused = bg.phase == BackgroundDownloadPhase.paused;
+          });
+          _ensureBackgroundPolling(release, autoInstallOnFinish: true);
+          return;
+        }
         apkPath = await AppUpdateService.instance.downloadAndVerify(
           release,
           onProgress: (progress) {
@@ -166,12 +310,12 @@ class _UpdateScreenState extends State<UpdateScreen>
           _downloadProgress = null;
         });
       }
-      setState(() => _installing = true);
-      await AppUpdateService.instance.installApk(apkPath);
+      await _launchVerifiedInstaller(apkPath);
     } on AppUpdateException catch (error) {
       if (mounted) {
         setState(() {
           _downloadProgress = null;
+          _downloadPaused = false;
           _installing = false;
           _error = error.message;
         });
@@ -191,6 +335,7 @@ class _UpdateScreenState extends State<UpdateScreen>
         setState(() {
           _installing = false;
           _downloadProgress = null;
+          _downloadPaused = false;
           _error = 'Something went wrong. Please try again.';
         });
       }
@@ -244,9 +389,11 @@ class _UpdateScreenState extends State<UpdateScreen>
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: () => widget.onBack(_release),
-                        child: const Text(
-                          'Not now',
-                          style: TextStyle(
+                        child: Text(
+                          _isDownloading
+                              ? 'Continue in background'
+                              : 'Not now',
+                          style: const TextStyle(
                             color: _muted,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -687,11 +834,14 @@ class _UpdateScreenState extends State<UpdateScreen>
           ),
           const SizedBox(height: 8),
           Text(
-            _downloadProgress == null || _downloadProgress == 0
-                ? 'Preparing secure download…'
-                : pct >= 100
-                    ? 'Verifying checksum…'
-                    : 'Downloading update…',
+            _downloadPaused
+                ? 'Download paused in background — waiting for network…'
+                : _downloadProgress == null || _downloadProgress == 0
+                    ? 'Preparing background download…'
+                    : pct >= 100
+                        ? 'Verifying checksum…'
+                        : 'Downloading in background — continues even if you exit the app.',
+            textAlign: TextAlign.center,
             style: const TextStyle(
               color: _muted,
               fontSize: 12,

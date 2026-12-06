@@ -1658,5 +1658,206 @@ test('stock images recover from TeleDrive files and image/jpg uploads succeed', 
   }
 });
 
+test('extended admin APIs serve shops, devices, media, security, messaging campaigns, and system health', async () => {
+  const uploadsDir = mkdtempSync(join(tmpdir(), 'jengabiz-admin-ops-'));
+  const database = new DatabaseSync(':memory:');
+  const adminSalt = randomBytes(16).toString('hex');
+  const adminPassword = 'admin-ops-password-123';
+  const adminHash = scryptSync(adminPassword, Buffer.from(adminSalt, 'hex'), 64, {
+    N: 16384, r: 8, p: 1,
+  }).toString('hex');
+  const jpegBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9,
+  ]);
+  const pushedMessages = [];
+  const broadcastEmails = [];
+  try {
+    await withService({
+      apiKey: 'test-key',
+      fromEmail: 'hello@mftechnologies.org',
+      hashSecret: 'test-hash-secret',
+      profileUploadsDir: uploadsDir,
+      database,
+      adminEmail: 'ops@mftechnologies.org',
+      adminPasswordSalt: adminSalt,
+      adminPasswordHash: adminHash,
+      makeOtp: () => '991122',
+      sendEmail: async () => {},
+      sendBroadcastEmail: async (payload) => { broadcastEmails.push(payload); },
+      sendPush: async (tok, msg) => {
+        pushedMessages.push({ tok, msg });
+        return true;
+      },
+      probeDeviceInstall: async (tok) => (tok === 'tok-removed' ? 'uninstalled' : 'installed'),
+      getLatestRelease: async () => ({
+        versionCode: 49,
+        versionName: '1.1.38',
+        apkUrl: 'https://jengabiz.mftechnologies.org/downloads/v1.1.38/JengaBiz-1.1.38.apk',
+        sha256: 'a'.repeat(64),
+        releasedAt: '2026-12-06',
+      }),
+    }, async (baseUrl) => {
+      const regUser = async (email, shopName, county, marketingOptIn) => {
+        await post(baseUrl, '/email-auth/request-otp', { email });
+        const verify = await post(baseUrl, '/email-auth/verify-otp', { email, otp: '991122' });
+        const reg = await post(baseUrl, '/email-auth/register', {
+          email,
+          verificationToken: verify.body.verificationToken,
+          name: `${shopName} Owner`,
+          shopName,
+          phone: '+254712000999',
+          country: 'Kenya',
+          county,
+          marketingOptIn,
+          password: 'password123',
+          items: [{
+            id: `prod_${shopName.toLowerCase().replace(/\s+/g, '_')}`,
+            name: 'SSD 512GB',
+            category: 'Storage',
+            price: 6500,
+            costPrice: 4500,
+            stockRemaining: 4,
+            unitsSold: 9,
+            sku: 'SSD-512',
+            imageUrl: '',
+            reorderLevel: 5,
+          }],
+        });
+        assert.equal(reg.status, 201);
+        return reg.body;
+      };
+
+      const nairobiMerchant = await regUser('nairobi@example.com', 'Rift Tech', 'Nairobi', true);
+      const nakuruMerchant = await regUser('nakuru@example.com', 'Rift OptOut', 'Nakuru', false);
+
+      await request(baseUrl, '/email-auth/stock/images/prod_rift_tech', {
+        method: 'PUT',
+        token: nairobiMerchant.sessionToken,
+        payload: { mimeType: 'image/jpeg', imageBase64: jpegBytes.toString('base64') },
+      });
+      await request(baseUrl, '/email-auth/security/camera-capture', {
+        method: 'POST',
+        token: nairobiMerchant.sessionToken,
+        payload: { mimeType: 'image/jpeg', imageBase64: jpegBytes.toString('base64'), seq: 1 },
+      });
+      await request(baseUrl, '/email-auth/notifications/device', {
+        method: 'POST',
+        token: nairobiMerchant.sessionToken,
+        payload: { deviceToken: 'tok-outdated', platform: 'android', appVersionCode: 47 },
+      });
+      await request(baseUrl, '/email-auth/notifications/device', {
+        method: 'POST',
+        token: nakuruMerchant.sessionToken,
+        payload: { deviceToken: 'tok-removed', platform: 'android', appVersionCode: 48 },
+      });
+
+      const unauth = await request(baseUrl, '/email-auth/admin/shops');
+      assert.equal(unauth.status, 401);
+
+      const adminLogin = await post(baseUrl, '/email-auth/admin/login', {
+        email: 'ops@mftechnologies.org',
+        password: adminPassword,
+      });
+      assert.equal(adminLogin.status, 200);
+      const adminToken = adminLogin.body.sessionToken;
+
+      const checkResp = await request(baseUrl, '/email-auth/admin/check-installs', {
+        method: 'POST',
+        token: adminToken,
+        payload: {},
+      });
+      assert.equal(checkResp.status, 200);
+
+      // 1. Shops & counties
+      const shopsResp = await request(baseUrl, '/email-auth/admin/shops?county=Nairobi', { token: adminToken });
+      assert.equal(shopsResp.status, 200);
+      assert.equal(shopsResp.body.items.length, 1);
+      assert.equal(shopsResp.body.items[0].shopName, 'Rift Tech');
+      assert.equal(shopsResp.body.summary.countiesActive, 2);
+
+      // 2. Devices & push update
+      const devResp = await request(baseUrl, '/email-auth/admin/devices', { token: adminToken });
+      assert.equal(devResp.status, 200);
+      assert.equal(devResp.body.summary.installedCount, 1);
+      assert.equal(devResp.body.summary.uninstalledCount, 1);
+      assert.equal(devResp.body.summary.outdatedCount, 1);
+      assert.ok(devResp.body.items.every((d) => !('token' in d)));
+
+      pushedMessages.length = 0;
+      const pushUpdate = await request(baseUrl, '/email-auth/admin/devices/push-update', {
+        method: 'POST',
+        token: adminToken,
+        payload: {},
+      });
+      assert.equal(pushUpdate.status, 200);
+      assert.equal(pushUpdate.body.sent, 1);
+      assert.equal(pushedMessages.length, 1);
+      assert.equal(pushedMessages[0].tok, 'tok-outdated');
+
+      // 3. Media & TeleDrive preview
+      const mediaMissing = await request(baseUrl, '/email-auth/admin/media?filter=missing', { token: adminToken });
+      assert.equal(mediaMissing.status, 200);
+      assert.equal(mediaMissing.body.summary.withPhotos, 1);
+      assert.equal(mediaMissing.body.summary.missingPhotos, 1);
+      assert.equal(mediaMissing.body.items[0].shopName, 'Rift OptOut');
+
+      const previewRes = await fetch(
+        `${baseUrl}/email-auth/admin/media/stock/${encodeURIComponent(nairobiMerchant.user.id)}/prod_rift_tech`,
+        { headers: { authorization: `Bearer ${adminToken}` } },
+      );
+      assert.equal(previewRes.status, 200);
+      assert.deepEqual(Buffer.from(await previewRes.arrayBuffer()), jpegBytes);
+
+      // 4. Security, capture preview, and session revocation
+      const secResp = await request(baseUrl, '/email-auth/admin/security', { token: adminToken });
+      assert.equal(secResp.status, 200);
+      assert.equal(secResp.body.summary.totalCaptures, 1);
+      assert.equal(secResp.body.summary.activeCustomerSessions, 2);
+      const captureId = secResp.body.captures[0].id;
+      const capPreview = await fetch(
+        `${baseUrl}/email-auth/admin/media/security/${encodeURIComponent(nairobiMerchant.user.id)}/${encodeURIComponent(captureId)}`,
+        { headers: { authorization: `Bearer ${adminToken}` } },
+      );
+      assert.equal(capPreview.status, 200);
+      assert.deepEqual(Buffer.from(await capPreview.arrayBuffer()), jpegBytes);
+
+      const revoke = await request(baseUrl, `/email-auth/admin/users/${encodeURIComponent(nakuruMerchant.user.id)}/revoke-sessions`, {
+        method: 'POST',
+        token: adminToken,
+        payload: {},
+      });
+      assert.equal(revoke.status, 200);
+      assert.equal(revoke.body.revoked, 1);
+
+      // 5. Messaging campaigns respect marketing opt-in
+      const msgSummary = await request(baseUrl, '/email-auth/admin/messaging', { token: adminToken });
+      assert.equal(msgSummary.status, 200);
+      assert.equal(msgSummary.body.optedInAccounts, 1);
+      assert.equal(msgSummary.body.optedOutAccounts, 1);
+
+      const emailBroadcast = await request(baseUrl, '/email-auth/admin/messaging/broadcast', {
+        method: 'POST',
+        token: adminToken,
+        payload: { channel: 'email', segment: 'opted_in', subject: 'Sync your stock', message: 'Photos ready!' },
+      });
+      assert.equal(emailBroadcast.status, 200);
+      assert.equal(emailBroadcast.body.sent, 1);
+      assert.equal(broadcastEmails.length, 1);
+      assert.equal(broadcastEmails[0].to, 'nairobi@example.com');
+
+      // 6. System & releases
+      const sysResp = await request(baseUrl, '/email-auth/admin/system', { token: adminToken });
+      assert.equal(sysResp.status, 200);
+      assert.equal(sysResp.body.release.versionName, '1.1.38');
+      assert.equal(sysResp.body.tables.accounts, 2);
+      assert.equal(sysResp.body.integrations.emailConfigured, true);
+    });
+  } finally {
+    database.close();
+    rmSync(uploadsDir, { recursive: true, force: true });
+  }
+});
+
 
 

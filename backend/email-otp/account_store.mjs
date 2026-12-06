@@ -18,6 +18,7 @@ import {
   readFileSync,
   renameSync,
   rmdirSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -3221,6 +3222,552 @@ export function createAccountStore(db, {
     };
   }
 
+  function clampPagination(limit, offset, fallbackLimit = 25) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || fallbackLimit)));
+    const safeOffset = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(offset) || 0)));
+    return { safeLimit, safeOffset };
+  }
+
+  function walkTeleDriveStats() {
+    if (!resolvedUploadsDir || !existsSync(resolvedUploadsDir)) {
+      return { teledriveConfigured: Boolean(resolvedUploadsDir), exists: false, fileCount: 0, totalBytes: 0 };
+    }
+    let fileCount = 0;
+    let totalBytes = 0;
+    const stack = [resolvedUploadsDir];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      let entries = [];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile() && !entry.name.startsWith('.tmp-')) {
+          fileCount += 1;
+          try {
+            totalBytes += Number(statSync(full).size || 0);
+          } catch {}
+        }
+      }
+    }
+    return { teledriveConfigured: true, exists: true, fileCount, totalBytes };
+  }
+
+  function adminShopsDirectory(search = '', { county = '', limit = 25, offset = 0 } = {}) {
+    const { safeLimit, safeOffset } = clampPagination(limit, offset, 25);
+    const term = String(search).trim().slice(0, 120).toLowerCase();
+    const countyFilter = String(county).trim().slice(0, 80).toLowerCase();
+    const stockByAccount = accountStockMap();
+    const devicesByAccount = deviceSummaryByAccount();
+    const imageCountByAccount = new Map(
+      db.prepare('SELECT account_id AS accountId, COUNT(*) AS cnt FROM stock_images GROUP BY account_id')
+        .all().map((r) => [r.accountId, Number(r.cnt || 0)]),
+    );
+    const referralPointsByAccount = new Map(
+      db.prepare('SELECT referrer_account_id AS accountId, COALESCE(SUM(points), 0) AS pts FROM referral_rewards GROUP BY referrer_account_id')
+        .all().map((r) => [r.accountId, Number(r.pts || 0)]),
+    );
+
+    const allShops = db.prepare(`
+      SELECT a.id, a.name, a.shop_name, a.email, a.phone_ciphertext, a.phone,
+        a.name_ciphertext, a.shop_name_ciphertext, a.county_ciphertext,
+        a.country, a.county, a.referral_code AS referralCode, a.marketing_opt_in AS marketingOptIn,
+        a.last_seen_at AS lastSeenAt, a.last_app_version_code AS lastAppVersionCode,
+        a.created_at AS createdAt, a.status
+      FROM accounts a
+      ORDER BY a.created_at DESC
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      const items = stockByAccount.get(row.id) ?? [];
+      let unitsOnHand = 0;
+      let unitsSold = 0;
+      let stockValue = 0;
+      let lowStockCount = 0;
+      for (const item of items) {
+        unitsOnHand += item.stockRemaining;
+        unitsSold += item.unitsSold;
+        stockValue += item.stockRemaining * item.price;
+        if (item.stockRemaining <= item.reorderLevel) lowStockCount += 1;
+      }
+      const install = resolveInstallInfo(row, devicesByAccount.get(row.id));
+      return {
+        id: row.id,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        phone: acc.phone,
+        country: row.country || 'Kenya',
+        county: acc.county || '',
+        referralCode: row.referralCode ?? '',
+        marketingOptIn: row.marketingOptIn !== 0,
+        status: row.status,
+        ...install,
+        productCount: items.length,
+        unitsOnHand,
+        unitsSold,
+        stockValue: Math.round(stockValue * 100) / 100,
+        lowStockCount,
+        imageCount: imageCountByAccount.get(row.id) ?? 0,
+        referralPoints: referralPointsByAccount.get(row.id) ?? 0,
+        createdAt: row.createdAt,
+      };
+    });
+
+    const countyAgg = new Map();
+    let totalStockValue = 0;
+    let totalProducts = 0;
+    for (const shop of allShops) {
+      totalStockValue += shop.stockValue;
+      totalProducts += shop.productCount;
+      const key = shop.county || 'Unspecified';
+      const cur = countyAgg.get(key) || { county: key, shops: 0, products: 0, unitsSold: 0 };
+      cur.shops += 1;
+      cur.products += shop.productCount;
+      cur.unitsSold += shop.unitsSold;
+      countyAgg.set(key, cur);
+    }
+    const countyBreakdown = [...countyAgg.values()].sort(
+      (a, b) => b.shops - a.shops || b.products - a.products || a.county.localeCompare(b.county),
+    );
+
+    const filtered = allShops.filter((shop) => {
+      if (countyFilter && countyFilter !== 'all') {
+        if ((shop.county || 'unspecified').toLowerCase() !== countyFilter) return false;
+      }
+      if (!term) return true;
+      return shop.shopName.toLowerCase().includes(term) ||
+        shop.name.toLowerCase().includes(term) ||
+        shop.email.toLowerCase().includes(term) ||
+        shop.county.toLowerCase().includes(term) ||
+        shop.phone.toLowerCase().includes(term);
+    });
+
+    return {
+      items: filtered.slice(safeOffset, safeOffset + safeLimit),
+      total: filtered.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      countyBreakdown: countyBreakdown.slice(0, 12),
+      counties: countyBreakdown.map((c) => c.county),
+      summary: {
+        totalShops: allShops.length,
+        countiesActive: countyBreakdown.filter((c) => c.county !== 'Unspecified').length,
+        totalStockValue: Math.round(totalStockValue * 100) / 100,
+        totalProducts,
+      },
+    };
+  }
+
+  function adminDevices(search = '', { status = 'all', limit = 25, offset = 0, latestVersionCode = null } = {}) {
+    const { safeLimit, safeOffset } = clampPagination(limit, offset, 25);
+    const term = String(search).trim().slice(0, 120).toLowerCase();
+    const statusFilter = ['installed', 'uninstalled', 'outdated'].includes(status) ? status : 'all';
+
+    const rows = db.prepare(`
+      SELECT d.token, d.account_id AS accountId, d.platform, d.app_version_code AS appVersionCode,
+        d.last_update_push_version AS lastUpdatePushVersion,
+        COALESCE(d.status, 'installed') AS status,
+        d.last_checked_at AS lastCheckedAt, d.uninstalled_at AS uninstalledAt,
+        d.updated_at AS updatedAt,
+        a.name, a.name_ciphertext, a.shop_name, a.shop_name_ciphertext,
+        a.email, a.phone, a.phone_ciphertext, a.county, a.county_ciphertext,
+        a.marketing_opt_in AS marketingOptIn
+      FROM notification_devices d
+      JOIN accounts a ON a.id = d.account_id
+      ORDER BY d.updated_at DESC
+    `).all();
+
+    const versionMap = new Map();
+    let installedCount = 0;
+    let uninstalledCount = 0;
+    let outdatedCount = 0;
+
+    const mapped = rows.map((row) => {
+      const acc = decryptAccountRow({
+        id: row.accountId,
+        name: row.name,
+        name_ciphertext: row.name_ciphertext,
+        shop_name: row.shop_name,
+        shop_name_ciphertext: row.shop_name_ciphertext,
+        phone: row.phone,
+        phone_ciphertext: row.phone_ciphertext,
+        county: row.county,
+        county_ciphertext: row.county_ciphertext,
+      });
+      const ver = row.appVersionCode != null ? Number(row.appVersionCode) : null;
+      const isOutdated = Boolean(
+        latestVersionCode && row.status === 'installed' && (ver == null || ver < latestVersionCode),
+      );
+      if (row.status === 'installed') installedCount += 1;
+      else if (row.status === 'uninstalled') uninstalledCount += 1;
+      if (isOutdated) outdatedCount += 1;
+
+      const vKey = ver != null ? String(ver) : 'unknown';
+      const vEntry = versionMap.get(vKey) || { versionCode: ver, label: ver != null ? `v${ver}` : 'Unknown', total: 0, installed: 0, uninstalled: 0 };
+      vEntry.total += 1;
+      if (row.status === 'installed') vEntry.installed += 1;
+      else vEntry.uninstalled += 1;
+      versionMap.set(vKey, vEntry);
+
+      const tok = String(row.token || '');
+      return {
+        accountId: row.accountId,
+        shopName: acc.shopName,
+        name: acc.name,
+        email: row.email,
+        phone: acc.phone,
+        county: acc.county,
+        marketingOptIn: row.marketingOptIn !== 0,
+        platform: row.platform || 'android',
+        appVersionCode: ver,
+        lastUpdatePushVersion: Number(row.lastUpdatePushVersion || 0),
+        status: row.status,
+        isOutdated,
+        tokenHint: tok.length > 16 ? `${tok.slice(0, 8)}…${tok.slice(-6)}` : '••••',
+        lastCheckedAt: row.lastCheckedAt != null ? Number(row.lastCheckedAt) : null,
+        uninstalledAt: row.uninstalledAt != null ? Number(row.uninstalledAt) : null,
+        updatedAt: Number(row.updatedAt || 0),
+      };
+    });
+
+    const filtered = mapped.filter((entry) => {
+      if (statusFilter === 'installed' && entry.status !== 'installed') return false;
+      if (statusFilter === 'uninstalled' && entry.status !== 'uninstalled') return false;
+      if (statusFilter === 'outdated' && !entry.isOutdated) return false;
+      if (!term) return true;
+      return entry.shopName.toLowerCase().includes(term) ||
+        entry.name.toLowerCase().includes(term) ||
+        entry.email.toLowerCase().includes(term) ||
+        entry.county.toLowerCase().includes(term) ||
+        (entry.appVersionCode != null && `v${entry.appVersionCode}`.includes(term));
+    });
+
+    const versionSummary = [...versionMap.values()].sort(
+      (a, b) => (b.versionCode ?? -1) - (a.versionCode ?? -1),
+    );
+
+    return {
+      items: filtered.slice(safeOffset, safeOffset + safeLimit),
+      total: filtered.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      versionSummary,
+      summary: {
+        totalDevices: mapped.length,
+        installedCount,
+        uninstalledCount,
+        outdatedCount,
+      },
+    };
+  }
+
+  function adminMedia(search = '', { filter = 'all', limit = 25, offset = 0 } = {}) {
+    const { safeLimit, safeOffset } = clampPagination(limit, offset, 25);
+    const term = String(search).trim().slice(0, 120).toLowerCase();
+    const filterKey = ['synced', 'missing'].includes(filter) ? filter : 'all';
+
+    const imageRows = db.prepare(`
+      SELECT account_id AS accountId, item_id AS itemId, mime_type AS mimeType,
+        length(image_data) AS dbBytes, storage_path AS storagePath, updated_at AS updatedAt
+      FROM stock_images
+    `).all();
+    const imageMap = new Map();
+    for (const img of imageRows) {
+      imageMap.set(`${img.accountId}::${img.itemId}`, img);
+    }
+
+    const items = db.prepare(`
+      SELECT s.account_id, s.id, s.name, s.category, s.sku, s.image_url, s.payload_ciphertext,
+        a.shop_name, a.shop_name_ciphertext, a.email AS accountEmail
+      FROM stock_items s
+      JOIN accounts a ON a.id = s.account_id
+    `).all().map((row) => {
+      const dec = decryptStockRow(row);
+      const acc = decryptAccountRow({
+        id: row.account_id,
+        shop_name: row.shop_name,
+        shop_name_ciphertext: row.shop_name_ciphertext,
+      });
+      const img = imageMap.get(`${row.account_id}::${dec.id}`) || null;
+      let bytes = img ? Number(img.dbBytes || 0) : 0;
+      let teledriveSaved = false;
+      if (img?.storagePath && resolvedUploadsDir) {
+        const full = safeUploadPath(img.storagePath);
+        if (full && existsSync(full)) {
+          teledriveSaved = true;
+          try { bytes = Number(statSync(full).size || bytes); } catch {}
+        }
+      }
+      const hasImage = Boolean(img) || Boolean(teledriveSaved);
+      return {
+        accountId: row.account_id,
+        itemId: dec.id,
+        itemName: dec.name,
+        category: dec.category,
+        sku: dec.sku,
+        imageUrl: dec.imageUrl || '',
+        shopName: acc.shopName,
+        accountEmail: row.accountEmail,
+        hasImage,
+        teledriveSaved,
+        storagePath: img?.storagePath ?? null,
+        mimeType: img?.mimeType ?? null,
+        bytes,
+        updatedAt: img?.updatedAt != null ? Number(img.updatedAt) : null,
+      };
+    });
+
+    const withPhotos = items.filter((it) => it.hasImage).length;
+    const missingPhotos = items.length - withPhotos;
+    const teledriveStats = walkTeleDriveStats();
+    const profilePhotos = Number(db.prepare('SELECT COUNT(*) AS cnt FROM account_profile_images').get()?.cnt || 0);
+    const securityCaptures = Number(db.prepare('SELECT COUNT(*) AS cnt FROM account_security_captures').get()?.cnt || 0);
+
+    const filtered = items.filter((entry) => {
+      if (filterKey === 'synced' && !entry.hasImage) return false;
+      if (filterKey === 'missing' && entry.hasImage) return false;
+      if (!term) return true;
+      return entry.itemName.toLowerCase().includes(term) ||
+        entry.shopName.toLowerCase().includes(term) ||
+        entry.accountEmail.toLowerCase().includes(term) ||
+        entry.itemId.toLowerCase().includes(term) ||
+        entry.category.toLowerCase().includes(term);
+    }).sort((a, b) => Number(a.hasImage) - Number(b.hasImage) || (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    return {
+      items: filtered.slice(safeOffset, safeOffset + safeLimit),
+      total: filtered.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      summary: {
+        totalItems: items.length,
+        withPhotos,
+        missingPhotos,
+        teledriveConfigured: teledriveStats.teledriveConfigured,
+        teledriveFiles: teledriveStats.fileCount,
+        teledriveBytes: teledriveStats.totalBytes,
+        profilePhotos,
+        securityCaptures,
+      },
+    };
+  }
+
+  function adminSecurity(search = '', { limit = 25, offset = 0 } = {}) {
+    const { safeLimit, safeOffset } = clampPagination(limit, offset, 25);
+    const term = String(search).trim().slice(0, 120).toLowerCase();
+    const currentTime = now();
+
+    const activeAccountSessions = db.prepare(`
+      SELECT a.id AS accountId, a.name, a.name_ciphertext, a.shop_name, a.shop_name_ciphertext,
+        a.email, a.status, a.last_seen_at AS lastSeenAt,
+        COUNT(s.token_hash) AS sessionCount,
+        MAX(s.expires_at) AS maxExpiresAt
+      FROM sessions s
+      JOIN accounts a ON a.id = s.account_id
+      WHERE s.expires_at > ?
+      GROUP BY a.id
+      ORDER BY sessionCount DESC, maxExpiresAt DESC
+    `).all(currentTime).map((row) => {
+      const acc = decryptAccountRow(row);
+      return {
+        accountId: row.accountId,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        status: row.status,
+        lastSeenAt: row.lastSeenAt || '',
+        sessionCount: Number(row.sessionCount || 0),
+        maxExpiresAt: Number(row.maxExpiresAt || 0),
+      };
+    });
+
+    const allCaptures = db.prepare(`
+      SELECT c.id, c.account_id AS accountId, c.mime_type AS mimeType,
+        c.storage_path AS storagePath, c.seq, c.captured_at AS capturedAt, c.created_at AS createdAt,
+        a.name, a.name_ciphertext, a.shop_name, a.shop_name_ciphertext, a.email
+      FROM account_security_captures c
+      JOIN accounts a ON a.id = c.account_id
+      ORDER BY c.captured_at DESC, c.created_at DESC
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      return {
+        id: row.id,
+        accountId: row.accountId,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        mimeType: row.mimeType,
+        seq: Number(row.seq || 1),
+        storagePath: row.storagePath ?? null,
+        capturedAt: Number(row.capturedAt || row.createdAt || 0),
+      };
+    }).filter((entry) => {
+      if (!term) return true;
+      return entry.shopName.toLowerCase().includes(term) ||
+        entry.name.toLowerCase().includes(term) ||
+        entry.email.toLowerCase().includes(term) ||
+        entry.id.toLowerCase().includes(term);
+    });
+
+    const activeCustomerSessions = Number(
+      db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE expires_at > ?').get(currentTime)?.cnt || 0,
+    );
+    const activeAdminSessions = Number(
+      db.prepare('SELECT COUNT(*) AS cnt FROM admin_sessions WHERE expires_at > ?').get(currentTime)?.cnt || 0,
+    );
+    const suspendedAccounts = Number(
+      db.prepare("SELECT COUNT(*) AS cnt FROM accounts WHERE status = 'suspended'").get()?.cnt || 0,
+    );
+
+    return {
+      captures: allCaptures.slice(safeOffset, safeOffset + safeLimit),
+      total: allCaptures.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      activeAccountSessions: activeAccountSessions.slice(0, 30),
+      summary: {
+        activeCustomerSessions,
+        activeAdminSessions,
+        suspendedAccounts,
+        totalCaptures: allCaptures.length,
+      },
+    };
+  }
+
+  function getSecurityCaptureImage(accountId, captureId) {
+    if (!SAFE_ACCOUNT_ID.test(accountId)) return null;
+    const row = db.prepare(`
+      SELECT mime_type AS mimeType, image_data AS imageData, storage_path AS storagePath
+      FROM account_security_captures
+      WHERE account_id = ? AND id = ?
+    `).get(accountId, captureId);
+    if (!row) return null;
+    if (row.storagePath && resolvedUploadsDir) {
+      const targetPath = safeUploadPath(row.storagePath);
+      if (targetPath && existsSync(targetPath)) {
+        return { mimeType: row.mimeType, imageData: readFileSync(targetPath) };
+      }
+    }
+    if (row.imageData && row.imageData.length > 0) {
+      return {
+        mimeType: row.mimeType,
+        imageData: decryptBlob(row.imageData, `security-capture:${accountId}`),
+      };
+    }
+    return null;
+  }
+
+  function revokeAccountSessions(accountId) {
+    const account = db.prepare('SELECT 1 AS found FROM accounts WHERE id = ?').get(accountId);
+    if (!account) return null;
+    return db.prepare('DELETE FROM sessions WHERE account_id = ?').run(accountId).changes;
+  }
+
+  function listMessagingRecipients(segment, latestVersionCode = null) {
+    const devicesByAccount = deviceSummaryByAccount();
+    const accountsRows = db.prepare(`
+      SELECT id, name, name_ciphertext, shop_name, shop_name_ciphertext,
+        email, marketing_opt_in AS marketingOptIn, last_app_version_code AS lastAppVersionCode, status
+      FROM accounts
+      WHERE status = 'active'
+      ORDER BY created_at DESC
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      const install = resolveInstallInfo(row, devicesByAccount.get(row.id));
+      return {
+        accountId: row.id,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        marketingOptIn: row.marketingOptIn !== 0,
+        installStatus: install.installStatus,
+        appVersionCode: install.appVersionCode,
+      };
+    });
+
+    const devicesRows = db.prepare(`
+      SELECT d.token, d.account_id AS accountId, d.platform, d.app_version_code AS appVersionCode,
+        COALESCE(d.status, 'installed') AS status, a.marketing_opt_in AS marketingOptIn,
+        a.name, a.name_ciphertext, a.shop_name, a.shop_name_ciphertext, a.email
+      FROM notification_devices d
+      JOIN accounts a ON a.id = d.account_id
+      WHERE a.status = 'active'
+    `).all().map((row) => {
+      const acc = decryptAccountRow(row);
+      return {
+        token: row.token,
+        accountId: row.accountId,
+        name: acc.name,
+        shopName: acc.shopName,
+        email: row.email,
+        marketingOptIn: row.marketingOptIn !== 0,
+        status: row.status,
+        appVersionCode: row.appVersionCode != null ? Number(row.appVersionCode) : null,
+      };
+    });
+
+    if (segment === 'opted_in') {
+      return accountsRows.filter((a) => a.marketingOptIn);
+    }
+    if (segment === 'uninstalled_opted_in') {
+      return accountsRows.filter((a) => a.marketingOptIn && a.installStatus === 'uninstalled');
+    }
+    if (segment === 'installed_all') {
+      return devicesRows.filter((d) => d.status === 'installed');
+    }
+    if (segment === 'outdated_app') {
+      return devicesRows.filter(
+        (d) => d.status === 'installed' && latestVersionCode && (d.appVersionCode == null || d.appVersionCode < latestVersionCode),
+      );
+    }
+    return [];
+  }
+
+  function adminMessagingSummary(latestVersionCode = null) {
+    const allActive = db.prepare(`
+      SELECT COUNT(*) AS total,
+        SUM(CASE WHEN marketing_opt_in != 0 THEN 1 ELSE 0 END) AS optedIn,
+        SUM(CASE WHEN marketing_opt_in = 0 THEN 1 ELSE 0 END) AS optedOut
+      FROM accounts WHERE status = 'active'
+    `).get();
+    const uninstalledOptedIn = listMessagingRecipients('uninstalled_opted_in', latestVersionCode).length;
+    const installedDevices = listMessagingRecipients('installed_all', latestVersionCode).length;
+    const outdatedDevices = listMessagingRecipients('outdated_app', latestVersionCode).length;
+    return {
+      optedInAccounts: Number(allActive?.optedIn || 0),
+      optedOutAccounts: Number(allActive?.optedOut || 0),
+      totalActiveAccounts: Number(allActive?.total || 0),
+      uninstalledOptedInCount: uninstalledOptedIn,
+      installedPushDevices: installedDevices,
+      outdatedPushDevices: outdatedDevices,
+    };
+  }
+
+  function adminSystemHealth() {
+    const count = (table) => Number(db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get()?.cnt || 0);
+    const storage = walkTeleDriveStats();
+    return {
+      tables: {
+        accounts: count('accounts'),
+        sessions: count('sessions'),
+        adminUsers: count('admin_users'),
+        adminSessions: count('admin_sessions'),
+        stockItems: count('stock_items'),
+        stockImages: count('stock_images'),
+        profileImages: count('account_profile_images'),
+        securityCaptures: count('account_security_captures'),
+        notificationDevices: count('notification_devices'),
+        referralRewards: count('referral_rewards'),
+      },
+      storage,
+    };
+  }
+
   syncStockImagesToTeleDrive();
 
   return {
@@ -3236,6 +3783,15 @@ export function createAccountStore(db, {
     listStock,
     adminOverview,
     adminShops,
+    adminShopsDirectory,
+    adminDevices,
+    adminMedia,
+    adminSecurity,
+    getSecurityCaptureImage,
+    revokeAccountSessions,
+    listMessagingRecipients,
+    adminMessagingSummary,
+    adminSystemHealth,
     adminUsers,
     adminUserDetails,
     setCustomerStatus,

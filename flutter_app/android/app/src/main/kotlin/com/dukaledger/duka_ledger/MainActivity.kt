@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Debug
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
@@ -30,6 +31,55 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private val SMS_PERMISSION_REQ_CODE = 4041
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleReadyUpdateIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleReadyUpdateIntent(intent)
+    }
+
+    private fun handleReadyUpdateIntent(incomingIntent: Intent?) {
+        if (incomingIntent?.action != AppUpdateDownloadHelper.ACTION_INSTALL_READY_UPDATE) return
+        Thread {
+            val verifiedPath = AppUpdateDownloadHelper.consumePendingInstallPath(this) ?: return@Thread
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                return@Thread
+            }
+            runOnUiThread {
+                try {
+                    launchApkInstaller(verifiedPath)
+                } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun launchApkInstaller(rawPath: String) {
+        val apk = File(rawPath).canonicalFile
+        val cacheRoot = File(cacheDir, "jengabiz_updates").canonicalPath + File.separator
+        if (!apk.path.startsWith(cacheRoot) ||
+            !apk.isFile ||
+            apk.extension.lowercase() != "apk"
+        ) {
+            throw IllegalArgumentException("Invalid update file.")
+        }
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            apk,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            clipData = ClipData.newUri(contentResolver, "JengaBiz update", uri)
+        }
+        startActivity(intent)
+    }
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
@@ -147,19 +197,43 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 }
 
+                "startBackgroundDownload" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    val versionCode = (call.argument<Number>("versionCode"))?.toInt() ?: 0
+                    val versionName = call.argument<String>("versionName") ?: ""
+                    val sha256 = call.argument<String>("sha256") ?: ""
+                    Thread {
+                        val status = AppUpdateDownloadHelper.startDownload(
+                            this,
+                            url,
+                            versionCode,
+                            versionName,
+                            sha256,
+                        )
+                        runOnUiThread { result.success(status) }
+                    }.start()
+                }
+
+                "getBackgroundDownloadStatus" -> {
+                    val versionCode = (call.argument<Number>("versionCode"))?.toInt() ?: 0
+                    val sha256 = call.argument<String>("sha256") ?: ""
+                    Thread {
+                        val status = AppUpdateDownloadHelper.getStatus(this, versionCode, sha256)
+                        runOnUiThread { result.success(status) }
+                    }.start()
+                }
+
+                "consumePendingInstallPath" -> {
+                    Thread {
+                        val path = AppUpdateDownloadHelper.consumePendingInstallPath(this)
+                        runOnUiThread { result.success(path) }
+                    }.start()
+                }
+
                 "installApk" -> {
                     try {
                         val rawPath = call.argument<String>("path")
                             ?: throw IllegalArgumentException("Missing update file path.")
-                        val apk = File(rawPath).canonicalFile
-                        val cacheRoot =
-                            File(cacheDir, "jengabiz_updates").canonicalPath + File.separator
-                        if (!apk.path.startsWith(cacheRoot) ||
-                            !apk.isFile ||
-                            apk.extension.lowercase() != "apk"
-                        ) {
-                            throw IllegalArgumentException("Invalid update file.")
-                        }
                         if (Build.VERSION.SDK_INT >= 26 &&
                             !packageManager.canRequestPackageInstalls()
                         ) {
@@ -170,18 +244,7 @@ class MainActivity : FlutterFragmentActivity() {
                             )
                             return@setMethodCallHandler
                         }
-                        val uri = FileProvider.getUriForFile(
-                            this,
-                            "$packageName.fileprovider",
-                            apk,
-                        )
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            clipData = ClipData.newUri(contentResolver, "JengaBiz update", uri)
-                        }
-                        startActivity(intent)
+                        launchApkInstaller(rawPath)
                         result.success(null)
                     } catch (_: Exception) {
                         result.error(
