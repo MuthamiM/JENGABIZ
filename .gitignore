@@ -1,69 +1,58 @@
-# OS files
-.DS_Store
-Thumbs.db
+# SQLite
+*.db-shm
+*.db-wal
 
-# IDEs
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.env
-.venv/
-env/
-venv/
-*.egg-info/
-.pytest_cache/
-
-# C# / .NET
-bin/
-obj/
-*.user
-*.suo
-*.userosscache
-*.sln.docstates
-
-# Java / Spring
-target/
-*.class
-.gradle/
+node_modules/
+dist/
 build/
-*.jar
-*.war
+.cache/
+.env*
+!**/resend.env.example
+.vite/
+vite.config.*.timestamp-*
+*.tsbuildinfo
+*-debug.log*
+logs/
+*.log
+.claude-replay.*
+.tmp-*
+/.figma/design-context/
+
+# Platform-managed agentplat state, not project source. In the
+# client-initiated single-repo workspace layout (make's `Path: "."` spec) the
+# repo root IS the workspace root, so these land inside this repo rather than
+# beside it.
+/.plugins/
+/.opencode-skills/
 
 # Flutter / Dart
 .dart_tool/
-.packages
-build/
 .flutter-plugins
 .flutter-plugins-dependencies
+**/build/
+**/android/.gradle/
+**/android/local.properties
+**/android/app/build/
+/flutter_app/android/key.properties
 
-# Android Kotlin
-.gradle/
-build/
-captures/
+# Secrets — NEVER commit API keys or credentials
+docs/SECURITY.md
+flutter_app/lib/config/secrets.dart
+flutter_app/android/app/google-services.json
+flutter_app/firebase.json
+flutter_app/lib/firebase_options.dart
+backend-csharp/**/appsettings.json
+backend-csharp/**/appsettings.*.json
+*.db
+*.sqlite
+*.sqlite3
+deployment/secrets/
+*.keystore
+*.jks
+*.p12
+*.key
+
+# APK / AAB release artifacts
 *.apk
 *.aab
-local.properties
 
-# Swift / iOS
-.build/
-Packages/
-*.xcodeproj/*
-!*.xcodeproj/project.pbxproj
-*.xcworkspace/*
-!*.xcworkspace/contents.xcworkspacedata
-DerivedData/
-
-# Frontend Web / Node
-node_modules/
-.next/
-dist/
-out/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*

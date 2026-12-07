@@ -1,0 +1,10 @@
+{
+  "version_name": "1.1.39",
+  "version_code": 50,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.39/JengaBiz-1.1.39.apk",
+  "sha256": "b3e17d608f2fae0446df4609896e09a7614b316d9c23b60a22b9f32e4656621e",
+  "release_notes": [
+    "Store each stock image in its own standalone phone cache and keep cached photos permanently.",
+    "Refresh home top sellers automatically when inventory sync finishes and fix landing HTML cache headers."
+  ]
+}
