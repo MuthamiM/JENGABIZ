@@ -34,10 +34,13 @@
     inventory: { query: '', offset: 0 },
     referrals: { query: '', offset: 0 },
     devices: { query: '', status: 'all', offset: 0 },
-    media: { query: '', filter: 'all', offset: 0 },
+    media: { query: '', filter: 'all', offset: 0, view: 'gallery', selectedKey: '' },
     security: { query: '', offset: 0 },
   };
   let blobImageUrls = [];
+  let mediaBlobByPath = new Map();
+  let lastMediaItems = [];
+  let mediaKeyListenerBound = false;
   const overviewFilter = { range: '6m', from: '', to: '' };
   let currentRows = [];
   let currentTotal = 0;
@@ -147,6 +150,7 @@
     while (blobImageUrls.length) {
       URL.revokeObjectURL(blobImageUrls.pop());
     }
+    mediaBlobByPath.clear();
   }
 
   function formatBytes(value) {
@@ -157,18 +161,33 @@
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
+  async function fetchProtectedBlobUrl(apiPath) {
+    if (!apiPath || !token) return '';
+    if (mediaBlobByPath.has(apiPath)) return mediaBlobByPath.get(apiPath) || '';
+    const res = await fetch(`${API}${apiPath}`, {
+      headers: { authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (!res.ok) return '';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    blobImageUrls.push(url);
+    mediaBlobByPath.set(apiPath, url);
+    return url;
+  }
+
   function hydrateProtectedImages(root = pageContent) {
     if (!root || !token) return;
     root.querySelectorAll('img[data-auth-img]').forEach((img) => {
       const apiPath = img.getAttribute('data-auth-img');
       if (!apiPath) return;
-      void fetch(`${API}${apiPath}`, {
-        headers: { authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      }).then((res) => (res.ok ? res.blob() : null)).then((blob) => {
-        if (!blob || !img.isConnected) return;
-        const url = URL.createObjectURL(blob);
-        blobImageUrls.push(url);
+      const cached = mediaBlobByPath.get(apiPath);
+      if (cached) {
+        img.src = cached;
+        return;
+      }
+      void fetchProtectedBlobUrl(apiPath).then((url) => {
+        if (!url || !img.isConnected) return;
         img.src = url;
       }).catch(() => {});
     });
@@ -756,42 +775,245 @@
     await loadMediaData();
   }
 
+  function mediaKeyOf(item) {
+    return `${item.accountId || ''}:${item.itemId || ''}`;
+  }
+
+  function mediaApiPath(item) {
+    return `/media/stock/${encodeURIComponent(item.accountId)}/${encodeURIComponent(item.itemId)}`;
+  }
+
+  function mediaSyncPill(item) {
+    if (!item.hasImage) return '<span class="status-pill out">Missing photo</span>';
+    return item.teledriveSaved
+      ? '<span class="status-pill">TeleDrive + DB</span>'
+      : '<span class="status-pill low">DB only</span>';
+  }
+
+  function bindMediaGalleryControls() {
+    const state = recordState.media;
+    const selectItem = (nextKey, switchToGallery = false) => {
+      if (!nextKey) return;
+      state.selectedKey = nextKey;
+      if (switchToGallery) state.view = 'gallery';
+      renderMediaShell(lastMediaItems, state.lastSummary || {}, state.lastTotal || lastMediaItems.length, state.lastLimit || 20);
+      const activeTile = pageContent.querySelector('.macos-film-tile.active');
+      activeTile?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    };
+
+    pageContent.querySelectorAll('[data-media-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.view = btn.dataset.mediaView || 'gallery';
+        renderMediaShell(lastMediaItems, state.lastSummary || {}, state.lastTotal || lastMediaItems.length, state.lastLimit || 20);
+      });
+    });
+
+    pageContent.querySelectorAll('[data-select-media]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const key = el.dataset.selectMedia;
+        const switchGallery = el.dataset.openGallery === '1';
+        selectItem(key, switchGallery);
+      });
+    });
+
+    const step = (delta) => {
+      if (!lastMediaItems.length) return;
+      const idx = Math.max(0, lastMediaItems.findIndex((it) => mediaKeyOf(it) === state.selectedKey));
+      const nextIdx = (idx + delta + lastMediaItems.length) % lastMediaItems.length;
+      selectItem(mediaKeyOf(lastMediaItems[nextIdx]), false);
+    };
+
+    pageContent.querySelector('[data-media-prev]')?.addEventListener('click', () => step(-1));
+    pageContent.querySelector('[data-media-next]')?.addEventListener('click', () => step(1));
+
+    pageContent.querySelectorAll('[data-media-lightbox]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const selected = lastMediaItems.find((it) => mediaKeyOf(it) === state.selectedKey);
+        if (!selected || !selected.hasImage) return;
+        const apiPath = mediaApiPath(selected);
+        const url = await fetchProtectedBlobUrl(apiPath);
+        if (!url) return;
+        const overlay = document.createElement('div');
+        overlay.className = 'macos-lightbox';
+        overlay.innerHTML = `<div class="macos-lightbox-inner"><div class="macos-lightbox-bar"><div><strong>${escapeHtml(selected.itemName)}</strong> · <span>${escapeHtml(selected.shopName)} · ${formatBytes(selected.bytes || 0)}</span></div><button class="macos-stage-btn" data-close-lb type="button">Close</button></div><img src="${url}" alt="${escapeHtml(selected.itemName)}" /></div>`;
+        overlay.addEventListener('click', (e) => {
+          if (e.target === overlay || e.target.closest('[data-close-lb]')) overlay.remove();
+        });
+        document.body.appendChild(overlay);
+      });
+    });
+
+    pageContent.querySelector('[data-media-download]')?.addEventListener('click', async () => {
+      const selected = lastMediaItems.find((it) => mediaKeyOf(it) === state.selectedKey);
+      if (!selected || !selected.hasImage) return;
+      const url = await fetchProtectedBlobUrl(mediaApiPath(selected));
+      if (!url) return;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(selected.itemName || selected.itemId || 'stock-photo').replace(/[^a-zA-Z0-9_-]+/g, '-')}.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+
+    if (!mediaKeyListenerBound) {
+      mediaKeyListenerBound = true;
+      window.addEventListener('keydown', (e) => {
+        if (currentPage !== 'media') return;
+        if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.key === 'Escape') {
+          document.querySelector('.macos-lightbox')?.remove();
+          return;
+        }
+        if (e.key === 'ArrowLeft') step(-1);
+        if (e.key === 'ArrowRight') step(1);
+      });
+    }
+  }
+
+  function renderMediaShell(items, s, total, limit) {
+    const state = recordState.media;
+    state.lastSummary = s;
+    state.lastTotal = total;
+    state.lastLimit = limit;
+    lastMediaItems = items;
+    const validSelected = items.find((it) => mediaKeyOf(it) === state.selectedKey) || items[0] || null;
+    state.selectedKey = validSelected ? mediaKeyOf(validSelected) : '';
+
+    const photoIcon = '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/>';
+    const diskIcon = '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>';
+    const warnIcon = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>';
+    const searchIcon = '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>';
+    const galleryIcon = '<rect x="3" y="3" width="18" height="12" rx="2"/><rect x="3" y="17" width="4" height="4" rx="1"/><rect x="10" y="17" width="4" height="4" rx="1"/><rect x="17" y="17" width="4" height="4" rx="1"/>';
+    const gridIcon = '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>';
+    const listIcon = '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>';
+    const prevIcon = '<polyline points="15 18 9 12 15 6"/>';
+    const nextIcon = '<polyline points="9 18 15 12 9 6"/>';
+    const expandIcon = '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>';
+
+    const selectedIdx = validSelected ? items.findIndex((it) => mediaKeyOf(it) === state.selectedKey) : -1;
+    let bodyHtml = '';
+
+    if (!items.length) {
+      bodyHtml = '<div class="table-empty">No stock media records match your search.</div>';
+    } else if (state.view === 'gallery' && validSelected) {
+      const stageImg = validSelected.hasImage
+        ? `<img class="macos-stage-img" alt="${escapeHtml(validSelected.itemName)}" data-auth-img="${mediaApiPath(validSelected)}" />`
+        : `<div class="macos-stage-empty">${icon(photoIcon)}<span>No uploaded image<br/>${escapeHtml(validSelected.itemName)}</span></div>`;
+      const inspectorThumb = validSelected.hasImage
+        ? `<img class="macos-inspector-thumb" alt="" data-auth-img="${mediaApiPath(validSelected)}" />`
+        : '<div class="macos-inspector-thumb-empty">NONE</div>';
+      const filmstripHtml = items.map((item) => {
+        const key = mediaKeyOf(item);
+        const isActive = key === state.selectedKey;
+        const inner = item.hasImage
+          ? `<img alt="${escapeHtml(item.itemName)}" data-auth-img="${mediaApiPath(item)}" />`
+          : `<span class="macos-film-empty">${escapeHtml(item.itemName)}</span>`;
+        return `<button class="macos-film-tile ${isActive ? 'active' : ''}" data-select-media="${escapeHtml(key)}" title="${escapeHtml(item.itemName)}" type="button">${inner}</button>`;
+      }).join('');
+      bodyHtml = `
+        <div class="macos-gallery-layout">
+          <div class="macos-stage">
+            <div class="macos-stage-topbar">
+              <span class="macos-stage-counter">${selectedIdx + 1} of ${items.length}</span>
+              <button class="macos-stage-btn" data-media-lightbox="1" ${validSelected.hasImage ? '' : 'disabled'} type="button">${icon(expandIcon)} Quick Look</button>
+            </div>
+            <div class="macos-stage-canvas">
+              <button class="macos-nav-arrow prev" data-media-prev="1" ${items.length <= 1 ? 'disabled' : ''} aria-label="Previous photo" type="button">${icon(prevIcon)}</button>
+              ${stageImg}
+              <button class="macos-nav-arrow next" data-media-next="1" ${items.length <= 1 ? 'disabled' : ''} aria-label="Next photo" type="button">${icon(nextIcon)}</button>
+            </div>
+            <div class="macos-stage-caption">
+              <div><strong>${escapeHtml(validSelected.itemName)}</strong><span>${escapeHtml(validSelected.category)} · ${escapeHtml(validSelected.shopName)}</span></div>
+              <span>${validSelected.bytes ? formatBytes(validSelected.bytes) : '0 B'}</span>
+            </div>
+          </div>
+          <aside class="macos-inspector">
+            <div class="macos-inspector-head">
+              ${inspectorThumb}
+              <div class="macos-inspector-title">
+                <h3>${escapeHtml(validSelected.itemName)}</h3>
+                <p>${escapeHtml(validSelected.itemId)}</p>
+              </div>
+            </div>
+            <div>${mediaSyncPill(validSelected)}</div>
+            <dl class="macos-meta-list">
+              <div><dt>Shop</dt><dd>${escapeHtml(validSelected.shopName)}</dd></div>
+              <div><dt>Merchant</dt><dd>${escapeHtml(validSelected.accountEmail)}</dd></div>
+              <div><dt>Kind</dt><dd>${validSelected.mimeType ? escapeHtml(validSelected.mimeType) : '—'}</dd></div>
+              <div><dt>Size</dt><dd>${validSelected.bytes ? formatBytes(validSelected.bytes) : '0 B'}</dd></div>
+              <div><dt>Updated</dt><dd>${validSelected.updatedAt ? date(validSelected.updatedAt, true) : '—'}</dd></div>
+            </dl>
+            <div class="macos-meta-path">${validSelected.storagePath ? escapeHtml(validSelected.storagePath) : 'No TeleDrive file recorded'}</div>
+            <div class="macos-inspector-actions">
+              <button class="macos-btn-blue" data-media-lightbox="1" ${validSelected.hasImage ? '' : 'disabled'} type="button">Quick Look</button>
+              <button class="macos-btn-black" data-media-download="1" ${validSelected.hasImage ? '' : 'disabled'} type="button">Download</button>
+            </div>
+          </aside>
+        </div>
+        <div class="macos-filmstrip">${filmstripHtml}</div>`;
+    } else if (state.view === 'grid') {
+      const cardsHtml = items.map((item) => {
+        const key = mediaKeyOf(item);
+        const isActive = key === state.selectedKey;
+        const inner = item.hasImage
+          ? `<img alt="${escapeHtml(item.itemName)}" data-auth-img="${mediaApiPath(item)}" /><span class="macos-photo-badge">${item.teledriveSaved ? 'TeleDrive' : 'DB'}</span>`
+          : `<div class="macos-photo-missing">No Photo</div><span class="macos-photo-badge missing">Missing</span>`;
+        return `<button class="macos-photo-card ${isActive ? 'active' : ''}" data-select-media="${escapeHtml(key)}" data-open-gallery="1" type="button"><div class="macos-photo-frame">${inner}</div><div class="macos-photo-caption"><strong>${escapeHtml(item.itemName)}</strong><small>${escapeHtml(item.shopName)} · ${item.bytes ? formatBytes(item.bytes) : '0 B'}</small></div></button>`;
+      }).join('');
+      bodyHtml = `<div class="macos-grid">${cardsHtml}</div>`;
+    } else {
+      const rows = items.map((item) => {
+        const thumb = item.hasImage
+          ? `<img class="media-thumb" alt="" data-auth-img="${mediaApiPath(item)}" />`
+          : '<div class="media-thumb-empty">NONE</div>';
+        return `<tr class="macos-table-row-btn" data-select-media="${escapeHtml(mediaKeyOf(item))}" data-open-gallery="1"><td>${thumb}</td><td><strong>${escapeHtml(item.itemName)}</strong><small>${escapeHtml(item.itemId)} · ${escapeHtml(item.category)}</small></td><td>${escapeHtml(item.shopName)}<small>${escapeHtml(item.accountEmail)}</small></td><td>${mediaSyncPill(item)}<small>${item.storagePath ? escapeHtml(item.storagePath) : 'No uploaded image recorded'}</small></td><td>${item.mimeType ? escapeHtml(item.mimeType) : '—'}<small>${item.bytes ? formatBytes(item.bytes) : '0 B'}</small></td><td>${item.updatedAt ? date(item.updatedAt, true) : '—'}</td></tr>`;
+      }).join('');
+      bodyHtml = tableShell(['Preview', 'Product', 'Shop', 'Storage status', 'Format & size', 'Updated'], rows, 'No stock media records found.');
+    }
+
+    pageContent.innerHTML = `${heading('Media & TeleDrive', 'Browse product images stored in TeleDrive and SQLite across merchant accounts.')}
+      <div class="kpi-grid compact">${metricCard('Synced stock photos', s.withPhotos || 0, `Out of ${number(s.totalItems || 0)} catalog products`, photoIcon)}${metricCard('Missing photos', s.missingPhotos || 0, 'Items showing fallback sample icon', warnIcon)}${metricCard('TeleDrive usage', formatBytes(s.teledriveBytes || 0), `${number(s.teledriveFiles || 0)} files on TeleDrive mount`, diskIcon)}${metricCard('Profile & security files', (s.profilePhotos || 0) + (s.securityCaptures || 0), `${number(s.profilePhotos)} profile · ${number(s.securityCaptures)} security`, photoIcon)}</div>
+      <section class="macos-gallery-window">
+        <header class="macos-titlebar">
+          <div class="macos-titlebar-left">
+            <span class="macos-traffic" aria-hidden="true"><span class="macos-dot black"></span><span class="macos-dot blue"></span><span class="macos-dot white"></span></span>
+            <div class="macos-window-title">TeleDrive Gallery <span class="macos-count">${number(total)}</span></div>
+          </div>
+          <div class="macos-titlebar-right">
+            <label class="search-box macos-search">${icon(searchIcon)}<input id="record-search" type="search" value="${escapeHtml(state.query)}" placeholder="Search photo, shop, ID…" autocomplete="off" /></label>
+            <select class="filter-select macos-filter" id="media-filter" aria-label="Filter media items"><option value="all" ${state.filter === 'all' ? 'selected' : ''}>All products</option><option value="synced" ${state.filter === 'synced' ? 'selected' : ''}>Synced only</option><option value="missing" ${state.filter === 'missing' ? 'selected' : ''}>Missing only</option></select>
+            <div class="macos-segmented" role="tablist" aria-label="TeleDrive view mode">
+              <button class="macos-seg-btn ${state.view === 'gallery' ? 'active' : ''}" data-media-view="gallery" type="button">${icon(galleryIcon)} Gallery</button>
+              <button class="macos-seg-btn ${state.view === 'grid' ? 'active' : ''}" data-media-view="grid" type="button">${icon(gridIcon)} Grid</button>
+              <button class="macos-seg-btn ${state.view === 'list' ? 'active' : ''}" data-media-view="list" type="button">${icon(listIcon)} List</button>
+            </div>
+          </div>
+        </header>
+        ${bodyHtml}
+      </section>
+      <div id="records-pagination">${pagination(Number(total) || 0, state.offset, Number(limit) || 20)}</div>`;
+    attachSearch(loadMediaData, 'media');
+    attachPagination('media', loadMediaData);
+    document.getElementById('media-filter')?.addEventListener('change', (e) => {
+      state.filter = e.target.value;
+      state.offset = 0;
+      void loadMediaData();
+    });
+    bindMediaGalleryControls();
+    hydrateProtectedImages(pageContent);
+  }
+
   async function loadMediaData() {
     const serial = ++requestNumber;
     clearBlobUrls();
     const state = recordState.media;
-    const limit = responsivePageSize(false);
+    const limit = state.view === 'list' ? responsivePageSize(false) : 30;
     const params = new URLSearchParams({ q: state.query, filter: state.filter, limit: String(limit), offset: String(state.offset) });
     try {
       const result = await request(`/media?${params}`);
       if (currentPage !== 'media' || serial !== requestNumber) return;
-      const s = result.summary || {};
-      const photoIcon = '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/>';
-      const diskIcon = '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>';
-      const warnIcon = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>';
-      const searchIcon = '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>';
-      const rows = (result.items || []).map((item) => {
-        const thumb = item.hasImage
-          ? `<img class="media-thumb" alt="" data-auth-img="/media/stock/${encodeURIComponent(item.accountId)}/${encodeURIComponent(item.itemId)}" />`
-          : '<div class="media-thumb-empty">NONE</div>';
-        const syncBadge = item.hasImage
-          ? (item.teledriveSaved ? '<span class="status-pill">TeleDrive + DB</span>' : '<span class="status-pill low">DB only</span>')
-          : '<span class="status-pill out">Missing photo</span>';
-        return `<tr><td>${thumb}</td><td><strong>${escapeHtml(item.itemName)}</strong><small>${escapeHtml(item.itemId)} · ${escapeHtml(item.category)}</small></td><td>${escapeHtml(item.shopName)}<small>${escapeHtml(item.accountEmail)}</small></td><td>${syncBadge}<small>${item.storagePath ? escapeHtml(item.storagePath) : 'No uploaded image recorded'}</small></td><td>${item.mimeType ? escapeHtml(item.mimeType) : '—'}<small>${item.bytes ? formatBytes(item.bytes) : '0 B'}</small></td><td>${item.updatedAt ? date(item.updatedAt, true) : '—'}</td></tr>`;
-      }).join('');
-      pageContent.innerHTML = `${heading('Media & TeleDrive', 'Verify every product image stored in TeleDrive and SQLite across merchant accounts.')}
-        <div class="kpi-grid compact">${metricCard('Synced stock photos', s.withPhotos || 0, `Out of ${number(s.totalItems || 0)} catalog products`, photoIcon)}${metricCard('Missing photos', s.missingPhotos || 0, 'Items showing fallback sample icon', warnIcon)}${metricCard('TeleDrive usage', formatBytes(s.teledriveBytes || 0), `${number(s.teledriveFiles || 0)} files on TeleDrive mount`, diskIcon)}${metricCard('Profile & security files', (s.profilePhotos || 0) + (s.securityCaptures || 0), `${number(s.profilePhotos)} profile · ${number(s.securityCaptures)} security`, photoIcon)}</div>
-        <div class="table-toolbar"><label class="search-box">${icon(searchIcon)}<input id="record-search" type="search" value="${escapeHtml(state.query)}" placeholder="Search product, shop, email, or item ID…" autocomplete="off" /></label><select class="filter-select" id="media-filter" aria-label="Filter media items"><option value="all" ${state.filter === 'all' ? 'selected' : ''}>All products</option><option value="synced" ${state.filter === 'synced' ? 'selected' : ''}>Synced photos only</option><option value="missing" ${state.filter === 'missing' ? 'selected' : ''}>Missing photos only</option></select></div>
-        ${panel('Stock photo sync status', `${number(result.total)} product media records`, tableShell(['Preview', 'Product', 'Shop', 'Storage status', 'Format & size', 'Updated'], rows, 'No stock media records found.'))}
-        <div id="records-pagination">${pagination(Number(result.total) || 0, state.offset, Number(result.limit) || limit)}</div>`;
-      attachSearch(loadMediaData, 'media');
-      attachPagination('media', loadMediaData);
-      document.getElementById('media-filter')?.addEventListener('change', (e) => {
-        state.filter = e.target.value;
-        state.offset = 0;
-        void loadMediaData();
-      });
-      hydrateProtectedImages(pageContent);
+      renderMediaShell(result.items || [], result.summary || {}, Number(result.total) || 0, Number(result.limit) || limit);
     } catch (error) { handleRequestError(error); }
   }
 
