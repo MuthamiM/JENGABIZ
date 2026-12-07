@@ -1,109 +1,124 @@
-version: '3.8'
-
 services:
-  # Primary Database
-  postgres:
-    image: postgres:16-alpine
-    container_name: duka_postgres
-    environment:
-      POSTGRES_USER: ${DB_USER:-dukaledger}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-dukapassword123}
-      POSTGRES_DB: ${DB_NAME:-duka_ledger_db}
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dukaledger -d duka_ledger_db"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    deploy:
-      resources:
-        limits:
-          cpus: '2.0'
-          memory: 2G
-
-  # Redis for Caching, Rate Limiting & Queue
-  redis:
+  jengabiz-redis:
     image: redis:7-alpine
-    container_name: duka_redis
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    container_name: jengabiz-redis
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
-      - redis_data:/data
+      - jengabiz_redis_data:/data
+    command: redis-server --appendonly yes
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
 
-  # Python FastAPI Backend
-  backend-python:
+  jengabiz-api:
     build:
-      context: ./backend
+      context: ./backend-csharp
       dockerfile: Dockerfile
-    container_name: duka_backend_python
-    environment:
-      - ENVIRONMENT=production
-      - DATABASE_URL=postgresql+asyncpg://dukaledger:dukapassword123@postgres:5432/duka_ledger_db
-      - REDIS_URL=redis://redis:6379/0
-      - SECRET_KEY=duka-super-secret-jwt-key-for-scalability-2026
-      - SMS_PROVIDER_API_KEY=mock_africastalking_key
-    ports:
-      - "8000:8000"
+    container_name: jengabiz-api
+    restart: unless-stopped
     depends_on:
-      postgres:
+      jengabiz-redis:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-      resources:
-        limits:
-          cpus: '1.5'
-          memory: 1G
-
-  # Celery Background Worker (Reminders, SMS, Async Price Aggregation)
-  celery-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: duka_celery_worker
-    command: celery -A app.features.messaging.celery_worker worker --loglevel=info
+    expose:
+      - "5080"
     environment:
-      - DATABASE_URL=postgresql+asyncpg://dukaledger:dukapassword123@postgres:5432/duka_ledger_db
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      - backend-python
-      - redis
-
-  # Web Frontend (Buyer Portal & Public Shop Pages)
-  frontend-web:
-    build:
-      context: ./frontend-web
-      dockerfile: Dockerfile
-    container_name: duka_frontend_web
-    ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
-    depends_on:
-      - backend-python
-
-  # Nginx Reverse Proxy / Load Balancer (Configured for 3,000+ concurrent connections)
-  nginx:
-    image: nginx:alpine
-    container_name: duka_nginx_lb
-    ports:
-      - "80:80"
+      - ASPNETCORE_URLS=http://0.0.0.0:5080
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__SqliteConnection=Data Source=/app/data/duka_ledger.db
+      - ConnectionStrings__Redis=jengabiz-redis:6379
+      - DatabaseProvider=Sqlite
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - jengabiz_db_data:/app/data
+
+  jengabiz-api-gateway:
+    image: nginx:alpine
+    container_name: jengabiz-api-gateway
+    restart: unless-stopped
     depends_on:
-      - backend-python
-      - frontend-web
+      jengabiz-api:
+        condition: service_started
+      jengabiz-email-otp:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5080:80"
+    volumes:
+      - ./deployment/nginx/jengabiz-api-gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  jengabiz-email-otp:
+    image: node:24-alpine
+    container_name: jengabiz-email-otp
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    ports:
+      - "127.0.0.1:5081:5081"
+    environment:
+      - PORT=5081
+      - DATABASE_PATH=/data/jengabiz.sqlite
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-}
+      - OTP_HASH_SECRET=${JENGABIZ_OTP_HASH_SECRET:-}
+      - JENGABIZ_ADMIN_EMAIL=${JENGABIZ_ADMIN_EMAIL:-}
+      - JENGABIZ_ADMIN_NAME=${JENGABIZ_ADMIN_NAME:-MF Technologies Admin}
+      - JENGABIZ_SUPPORT_NAME=${JENGABIZ_SUPPORT_NAME:-MF Technologies}
+      - JENGABIZ_SUPPORT_EMAIL=${JENGABIZ_SUPPORT_EMAIL:-${JENGABIZ_ADMIN_EMAIL:-info@mftechnologies.org}}
+      - JENGABIZ_SUPPORT_PHONE_PRIMARY=${JENGABIZ_SUPPORT_PHONE_PRIMARY:-0748329410}
+      - JENGABIZ_SUPPORT_PHONE_SECONDARY=${JENGABIZ_SUPPORT_PHONE_SECONDARY:-0712742991}
+      - MF_SUPPORT_CONTACT_URL=${MF_SUPPORT_CONTACT_URL:-http://mf-backend:4000/api/contact}
+      - JENGABIZ_ADMIN_PASSWORD_SALT=${JENGABIZ_ADMIN_PASSWORD_SALT:-}
+      - JENGABIZ_ADMIN_PASSWORD_HASH=${JENGABIZ_ADMIN_PASSWORD_HASH:-}
+      - JENGABIZ_PHONE_ENCRYPTION_KEY=${JENGABIZ_PHONE_ENCRYPTION_KEY:-}
+      - JENGABIZ_PHONE_HASH_KEY=${JENGABIZ_PHONE_HASH_KEY:-}
+      - JENGABIZ_PROFILE_UPLOADS_DIR=${JENGABIZ_PROFILE_UPLOADS_DIR:-/teledrive-profiles}
+      - JENGABIZ_PROFILE_UPLOADS_UID=${JENGABIZ_PROFILE_UPLOADS_UID:-1000}
+      - JENGABIZ_PROFILE_UPLOADS_GID=${JENGABIZ_PROFILE_UPLOADS_GID:-1000}
+      - FIREBASE_SERVICE_ACCOUNT_FILE=/run/secrets/jengabiz-fcm-service-account.json
+    volumes:
+      - ./backend/email-otp:/app:ro
+      - jengabiz_account_data:/data
+      - ${JENGABIZ_TELEDRIVE_PROFILES_DIR:-/home/cantroll/TeleDrive/JengaBizProfiles}:/teledrive-profiles
+      - ./deployment/secrets/jengabiz-fcm-service-account.json:/run/secrets/jengabiz-fcm-service-account.json:ro
+    networks:
+      - default
+      - mf-support
+    healthcheck:
+      test:
+        ["CMD", "node", "-e", "fetch('http://127.0.0.1:5081/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  jengabiz-landing:
+    image: nginx:alpine
+    container_name: jengabiz-landing
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5082:80"
+    volumes:
+      - ./landing:/usr/share/nginx/html:ro
+      - ./deployment/nginx/jengabiz-landing.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
 volumes:
-  postgres_data:
-  redis_data:
+  jengabiz_redis_data:
+  jengabiz_db_data:
+  jengabiz_account_data:
+
+networks:
+  mf-support:
+    external: true
+    name: mf_mf-network
+

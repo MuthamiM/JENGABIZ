@@ -1,0 +1,221 @@
+================================================================================
+MF TECHNOLOGIES PROPRIETARY SOFTWARE LICENSE AGREEMENT
+Product: JengaBiz (formerly Duka Ledger)
+Licensor: MF Technologies
+Version: 1.0 (Effective 2026)
+================================================================================
+
+Copyright (c) 2026 MF Technologies. All Rights Reserved.
+
+NOTICE TO ALL RECIPIENTS AND USERS:
+This Proprietary Software License Agreement ("Agreement") governs access to,
+possession of, and use of the JengaBiz software suite and all related source
+code, compiled binaries, mobile packages, backend services, APIs, scripts,
+configurations, schemas, documentation, and visual assets (collectively, the
+"Software"), developed and owned exclusively by MF Technologies ("Licensor").
+
+By cloning, downloading, accessing, installing, compiling, deploying, or using
+any part of the Software, you ("Licensee" or "You") agree to be bound by this
+Agreement. If you do not accept every term of this Agreement, you are not
+granted any rights and must immediately delete and cease all access to the
+Software.
+
+--------------------------------------------------------------------------------
+1. DEFINITIONS
+--------------------------------------------------------------------------------
+1.1 "Software" means the complete JengaBiz software product owned by MF
+    Technologies, including:
+    (a) the Flutter/Android client applications, native Android integrations,
+        widgets, UI layouts, and client libraries;
+    (b) backend APIs, authentication, email-OTP, storage, synchronization,
+        push notification, and administrative dashboard services;
+    (c) web landing pages, distribution manifests, database schemas, and
+        deployment/infrastructure configurations; and
+    (d) all updates, patches, bug fixes, upgrades, branding, logos, icons, and
+        technical or user documentation created by or for MF Technologies.
+1.2 "Authorized End User" means a merchant, shopkeeper, or organization granted
+    permission by MF Technologies to install and run official compiled
+    releases of the JengaBiz application (e.g., via jengabiz.mftechnologies.org
+    or authorized release channels) for internal shop/business management.
+1.3 "Commercial License" means a separate written software license, OEM, SaaS,
+    or enterprise deployment agreement executed by an authorized officer of MF
+    Technologies.
+
+--------------------------------------------------------------------------------
+2. INTELLECTUAL PROPERTY OWNERSHIP & TRADE SECRETS
+--------------------------------------------------------------------------------
+2.1 Exclusive Ownership: The Software is licensed, not sold. MF Technologies
+    retains all worldwide right, title, and interest in and to the Software,
+    including all copyrights, patents, trade secrets, trademarks ("JengaBiz",
+    "Duka Ledger", "MF Technologies", logos, icons, and marks), database rights,
+    and other proprietary rights.
+2.2 Public Visibility Does Not Grant Rights: Visibility or availability of source
+    code or build artifacts in a repository, mirror, or distribution endpoint
+    does not imply open-source licensing or waiver of proprietary rights. All
+    rights not expressly granted in writing by MF Technologies are reserved.
+2.3 Confidential & Security Components: Cryptographic protocols, synchronization
+    signing schemes, vault formats, backend administration tools, and server
+    architectures remain proprietary intellectual property of MF Technologies.
+
+--------------------------------------------------------------------------------
+3. LIMITED LICENSE GRANTS
+--------------------------------------------------------------------------------
+3.1 Authorized End-User Grant (Official Compiled Releases Only):
+    Subject to compliance with this Agreement and the JengaBiz Terms of Use
+    (https://jengabiz.mftechnologies.org/terms.html), Privacy Policy
+    (https://jengabiz.mftechnologies.org/privacy.html), and Cookies & App
+    Storage Policy (https://jengabiz.mftechnologies.org/cookies.html), MF
+    Technologies grants Authorized End Users a limited, personal,
+    non-exclusive, non-transferable, non-sublicensable, revocable license to:
+    (a) install and execute official unmodified releases of the JengaBiz mobile
+        application on Android devices owned or controlled by You; and
+    (b) use the application solely for recording and managing Your own legitimate
+        retail, stock, sales, and business records.
+3.2 Internal Development & Authorized Contributors:
+    Employees, contractors, and contributors expressly authorized in writing by
+    MF Technologies may access and modify source files strictly within the
+    scope of their authorization and exclusively on behalf of MF Technologies.
+    All contributions, enhancements, bug fixes, and derivative works created
+    for or submitted to the Software become the sole property of MF Technologies
+    unless governed by a separate written agreement.
+
+--------------------------------------------------------------------------------
+4. PROHIBITIONS AND RESTRICTIONS
+--------------------------------------------------------------------------------
+Except where expressly permitted under a signed Commercial License or mandatory
+non-waivable statutory law, You SHALL NOT, directly or indirectly:
+4.1 Reproduce, fork for external distribution, publish, distribute, sell, lease,
+    rent, lend, assign, sublicense, or transfer the Software or any portion of
+    its source code or compiled binaries to any third party;
+4.2 Host, operate, rebrand, white-label, or deploy the Software, its backend
+    APIs, admin dashboard, or modified builds as a standalone product, managed
+    platform, SaaS offering, or competing service;
+4.3 Reverse engineer, decompile, disassemble, tamper with integrity/RASP
+    protections, bypass certificate pinning or request signatures, decrypt
+    protected vaults, or attempt to extract source logic or keys from compiled
+    binaries;
+4.4 Circumvent authentication, verification (OTP), account suspension controls,
+    API rate limits, storage quotas, or tenant/account isolation boundaries;
+4.5 Scrape, probe, automate unauthorized traffic against, or disrupt MF
+    Technologies infrastructure, APIs, update endpoints, or user data;
+4.6 Remove, alter, obscure, or falsify copyright notices, trademarks, license
+    headers, or attribution belonging to MF Technologies or third-party authors.
+
+--------------------------------------------------------------------------------
+5. DATA OWNERSHIP, OFFLINE STORAGE & SERVICE INTEGRITY
+--------------------------------------------------------------------------------
+5.1 Merchant Data: Authorized End Users retain ownership of the legitimate
+    business inventory items, transaction records, and shop media they enter
+    into JengaBiz. You grant MF Technologies the necessary technical right to
+    store, encrypt, process, back up, and synchronize such data to provide and
+    secure the service.
+5.2 Device Integrity & Local Data: Offline functionality caches shop data inside
+    encrypted sandboxed storage on Your device. Tampering with device integrity,
+    uninstalling before pending changes synchronize, or modifying local storage
+    files may invalidate cryptographic integrity checks or cause irreversible
+    data loss for which MF Technologies assumes no responsibility.
+5.3 Accuracy of Calculations & Records: Revenue summaries, cost/profit margins,
+    VAT/TOT/WHT calculators, M-Pesa transaction parsing, and PDF inventory
+    exports are operational recordkeeping aids only. JengaBiz does not provide
+    banking, payment processing, tax filing, legal, or certified accounting
+    services. Verify all outputs against original source documents.
+
+--------------------------------------------------------------------------------
+6. THIRD-PARTY SOFTWARE AND OPEN-SOURCE COMPONENTS
+--------------------------------------------------------------------------------
+6.1 Third-Party Packages: Official JengaBiz builds incorporate third-party SDKs,
+    libraries, and runtime components (including Flutter/Dart packages, AndroidX
+    libraries, cryptography, PDF/printing, camera/image libraries, Node.js
+    runtime libraries, and Firebase/Google Play services) licensed by their
+    respective copyright holders under separate open-source or vendor licenses.
+6.2 Precedence: Nothing in this Agreement restricts rights expressly granted to
+    You under the applicable license of an unmodified third-party open-source
+    component solely with respect to that standalone component. Your use of the
+    integrated JengaBiz Software as a whole remains governed exclusively by this
+    Agreement.
+
+--------------------------------------------------------------------------------
+7. UPDATES, SUPPORT, AND TERMINATION
+--------------------------------------------------------------------------------
+7.1 Software Updates: MF Technologies may release patches, security updates,
+    mandatory upgrades, feature changes, or deprecation notices through the app
+    or website. Continued access to cloud sync and backend APIs may require
+    running a supported app version.
+7.2 Support: Standard technical support, bug reporting, and account review
+    requests are offered at MF Technologies' discretion through official
+    channels listed in Section 11.
+7.3 Term and Termination: This Agreement remains effective until terminated.
+    Your rights terminate automatically and immediately without notice if You
+    breach any provision of this Agreement or if Your account is suspended for
+    abuse, fraud, or security violations.
+7.4 Effect of Termination: Upon termination, all granted rights cease
+    immediately, and You must uninstall the Software and destroy or permanently
+    erase all copies of source code, builds, credentials, and documentation in
+    Your possession or control. Sections 2, 4, 6, 8, 9, and 10 survive
+    termination.
+
+--------------------------------------------------------------------------------
+8. DISCLAIMER OF WARRANTIES
+--------------------------------------------------------------------------------
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE AND ALL
+ASSOCIATED SERVICES ARE PROVIDED "AS IS" AND "AS AVAILABLE", WITH ALL FAULTS
+AND WITHOUT WARRANTY OF ANY KIND. MF TECHNOLOGIES EXPRESSLY DISCLAIMS ALL
+WARRANTIES, WHETHER EXPRESS, IMPLIED, STATUTORY, OR OTHERWISE, INCLUDING ANY
+IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+TITLE, ACCURACY, NON-INFRINGEMENT, QUIET ENJOYMENT, OR CONTINUOUS UNINTERRUPTED
+OPERATION. MF TECHNOLOGIES DOES NOT WARRANT THAT THE SOFTWARE WILL MEET YOUR
+REQUIREMENTS OR BE FREE OF DEFECTS, HARDWARE INCOMPATIBILITIES, OR NETWORK
+INTERRUPTIONS.
+
+--------------------------------------------------------------------------------
+9. LIMITATION OF LIABILITY AND INDEMNIFICATION
+--------------------------------------------------------------------------------
+9.1 Limitation of Liability: TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW,
+    IN NO EVENT SHALL MF TECHNOLOGIES, ITS FOUNDERS, OFFICERS, EMPLOYEES,
+    AFFILIATES, OR LICENSORS BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL,
+    CONSEQUENTIAL, PUNITIVE, OR EXEMPLARY DAMAGES (INCLUDING LOSS OF PROFITS,
+    REVENUE, BUSINESS INTERRUPTION, INVENTORY DATA LOSS, OR CORRUPTION OF
+    RECORDS) ARISING OUT OF OR RELATED TO THIS AGREEMENT OR THE SOFTWARE, EVEN
+    IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+9.2 Aggregate Cap: IN NO EVENT SHALL MF TECHNOLOGIES' TOTAL CUMULATIVE LIABILITY
+    UNDER THIS AGREEMENT EXCEED THE AMOUNT ACTUALLY PAID BY YOU TO MF
+    TECHNOLOGIES FOR THE SOFTWARE LICENSE DURING THE TWELVE (12) MONTHS
+    IMMEDIATELY PRECEDING THE EVENT GIVING RISE TO THE CLAIM, OR ONE THOUSAND
+    KENYAN SHILLINGS (KES 1,000), WHICHEVER IS GREATER.
+9.3 Indemnification: You agree to indemnify, defend, and hold harmless MF
+    Technologies and its personnel from and against any claims, liabilities,
+    damages, losses, and legal costs arising from Your breach of this
+    Agreement, unauthorized deployment/redistribution of the Software, unlawful
+    uploaded media or data, or violation of applicable law or third-party
+    rights.
+
+--------------------------------------------------------------------------------
+10. GOVERNING LAW AND GENERAL PROVISIONS
+--------------------------------------------------------------------------------
+10.1 Governing Law & Venue: This Agreement is governed by and construed in
+     accordance with the laws of the Republic of Kenya, without regard to its
+     conflict-of-laws principles. Any dispute arising out of or relating to this
+     Agreement that cannot be resolved amicably within thirty (30) days of
+     written notice shall be submitted to the competent courts of Kenya.
+10.2 Severability & Waiver: If any provision of this Agreement is held invalid
+     or unenforceable, the remaining provisions continue in full force and
+     effect. Failure by MF Technologies to enforce any provision does not
+     constitute a waiver of future enforcement.
+10.3 Entire Agreement: For Authorized End Users, this Agreement together with
+     the JengaBiz Terms of Use and Privacy Policy constitutes the complete
+     understanding governing use of the Software, unless superseded by a
+     signed Commercial License executed by MF Technologies.
+
+--------------------------------------------------------------------------------
+11. LICENSOR CONTACT & COMMERCIAL LICENSING INQUIRIES
+--------------------------------------------------------------------------------
+MF Technologies
+Website:  https://jengabiz.mftechnologies.org
+Terms:    https://jengabiz.mftechnologies.org/terms.html
+Privacy:  https://jengabiz.mftechnologies.org/privacy.html
+Email:    info@mftechnologies.org
+Phone:    +254 748 329 410 / +254 712 742 991
+
+================================================================================
+End of MF Technologies Proprietary Software License Agreement
+================================================================================
