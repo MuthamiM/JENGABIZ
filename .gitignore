@@ -27,6 +27,8 @@ logs/
 
 # Flutter / Dart
 .dart_tool/
+.widget_preview/
+**/.widget_preview/
 .flutter-plugins
 .flutter-plugins-dependencies
 **/build/
