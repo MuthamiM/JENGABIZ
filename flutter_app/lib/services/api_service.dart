@@ -559,9 +559,15 @@ class JengaApiService {
     final existing = _inflightStockImages[itemId];
     if (existing != null) return existing;
 
-    final requestFuture = _fetchStockImageInternal(client, itemId).whenComplete(
-      () => _inflightStockImages.remove(itemId),
-    );
+    Future<Uint8List?> run() async {
+      try {
+        return await _fetchStockImageInternal(client, itemId);
+      } finally {
+        _inflightStockImages.remove(itemId);
+      }
+    }
+
+    final requestFuture = run();
     _inflightStockImages[itemId] = requestFuture;
     return requestFuture;
   }
@@ -630,9 +636,15 @@ class JengaApiService {
     final existing = _inflightRemoteImages[key];
     if (existing != null) return existing;
 
-    final requestFuture = _fetchRemoteImageInternal(client, uri).whenComplete(
-      () => _inflightRemoteImages.remove(key),
-    );
+    Future<Uint8List?> run() async {
+      try {
+        return await _fetchRemoteImageInternal(client, uri);
+      } finally {
+        _inflightRemoteImages.remove(key);
+      }
+    }
+
+    final requestFuture = run();
     _inflightRemoteImages[key] = requestFuture;
     return requestFuture;
   }
