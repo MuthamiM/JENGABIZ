@@ -114,12 +114,16 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   int _notificationOpenSeq = 0;
   String? _stockFocusItemId;
   String? _stockStatusFilter;
+  bool _shownReconnectSnack = false;
+  bool _verifyDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     NotificationCenterService.instance.addListener(_onNotificationsChanged);
+    JengaDB.instance.serverOnlineForVerification
+        .addListener(_onServerOnlineVerificationChanged);
     screen = AppScreen.splash;
     unawaited(SecurityGuardService.instance.ensureChecked());
     unawaited(_initializeApp());
@@ -151,6 +155,11 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     final openId = NotificationCenterService.instance.pendingOpenNotificationId;
     if (openId != null && _isSignedInScreen(screen)) {
       NotificationCenterService.instance.clearPendingOpenNotification();
+      if (openId.startsWith('offline_verify_')) {
+        go(AppScreen.home);
+        unawaited(_openOfflineOtpVerificationDialog());
+        return;
+      }
       setState(() {
         _expandNotificationId = openId;
         _notificationOpenSeq =
@@ -160,6 +169,35 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
       return;
     }
     setState(() {});
+  }
+
+  void _onServerOnlineVerificationChanged() {
+    if (!mounted) return;
+    final db = JengaDB.instance;
+    if (!db.serverOnlineForVerification.value ||
+        !db.needsOnlineEmailVerification.value) {
+      _shownReconnectSnack = false;
+      setState(() {});
+      return;
+    }
+    setState(() {});
+    if (!_shownReconnectSnack && _isSignedInScreen(screen)) {
+      _shownReconnectSnack = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Server is back online. Verify your email via OTP to save your shop.',
+          ),
+          backgroundColor: const Color(0xFF1E6BFF),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'Verify',
+            textColor: Colors.white,
+            onPressed: _openOfflineOtpVerificationDialog,
+          ),
+        ),
+      );
+    }
   }
 
   bool _isSignedInScreen(AppScreen candidate) =>
@@ -177,13 +215,11 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   Future<void> _retryPendingStockUpload() async {
     try {
-      if (await JengaDB.instance.hasPendingStockSync()) {
-        await JengaDB.instance.syncStockWithServer();
-      }
+      await JengaDB.instance.checkServerOnlineAndSync(
+        apiService: widget.apiService,
+      );
       if (JengaApiService.instance.authToken != null) {
-        unawaited(JengaDB.instance
-            .syncPendingProfileImage()
-            .catchError((_) => false));
+        unawaited(SecurityCameraService.instance.syncPendingCaptures());
       }
     } catch (_) {
       // The retry timer will try again when connectivity returns.
@@ -197,6 +233,10 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
         unawaited(JengaDB.instance
             .syncPendingProfileImage()
             .catchError((_) => false));
+      } else {
+        await JengaDB.instance.checkServerOnlineAndSync(
+          apiService: widget.apiService,
+        );
       }
     } catch (_) {
       // A failed pull leaves the account's local inventory available offline.
@@ -207,6 +247,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     NotificationCenterService.instance.removeListener(_onNotificationsChanged);
+    JengaDB.instance.serverOnlineForVerification
+        .removeListener(_onServerOnlineVerificationChanged);
     _stockRetryTimer?.cancel();
     super.dispose();
   }
@@ -281,7 +323,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshRestoredSession() async {
-    final stillSignedIn = await JengaDB.instance.refreshSavedSession();
+    final stillSignedIn = await JengaDB.instance.refreshSavedSession(
+      apiService: widget.apiService,
+    );
     if (!stillSignedIn && mounted && screen == AppScreen.home) {
       go(AppScreen.auth);
     }
@@ -383,6 +427,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     }
 
     go(AppScreen.home);
+    unawaited(
+      JengaDB.instance.checkServerOnlineAndSync(apiService: widget.apiService),
+    );
     unawaited(SecurityCameraService.instance.syncPendingCaptures());
     unawaited(_loadAvailableUpdate(openIfAvailable: true));
   }
@@ -444,8 +491,39 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
       go(AppScreen.profile);
     } else if (route == 'update') {
       _openAppUpdates();
+    } else if (route == 'verify_email') {
+      go(AppScreen.home);
+      unawaited(_openOfflineOtpVerificationDialog());
     } else {
       go(AppScreen.home);
+    }
+  }
+
+  Future<void> _openOfflineOtpVerificationDialog() async {
+    final user = JengaDB.instance.currentUser;
+    if (!mounted || user == null || _verifyDialogOpen) return;
+    _verifyDialogOpen = true;
+    try {
+      final api = widget.apiService ?? JengaApiService.instance;
+      final verified = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => _OfflineOtpVerifyDialog(
+          user: user,
+          api: api,
+        ),
+      );
+      if (verified == true && mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Email verified and your shop is saved online.'),
+            backgroundColor: Color(0xFF1E6BFF),
+          ),
+        );
+      }
+    } finally {
+      _verifyDialogOpen = false;
     }
   }
 
@@ -473,6 +551,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
           unread: unread,
           avatarApiService: widget.apiService,
           availableUpdate: _availableUpdate,
+          onVerifyOfflineEmail: _openOfflineOtpVerificationDialog,
         );
       case AppScreen.analytics:
         return AnalyticsScreen(
@@ -1191,11 +1270,13 @@ class HomeScreen extends StatelessWidget {
     required this.unread,
     this.avatarApiService,
     this.availableUpdate,
+    this.onVerifyOfflineEmail,
   });
   final void Function(AppScreen) go;
   final int unread;
   final JengaApiService? avatarApiService;
   final JengaBizRelease? availableUpdate;
+  final VoidCallback? onVerifyOfflineEmail;
 
   @override
   Widget build(BuildContext context) {
@@ -1355,6 +1436,72 @@ class HomeScreen extends StatelessWidget {
           ),
         ),
       ],
+      ValueListenableBuilder<bool>(
+        valueListenable: JengaDB.instance.serverOnlineForVerification,
+        builder: (context, isServerOnline, _) {
+          if (!isServerOnline ||
+              !JengaDB.instance.needsOnlineEmailVerification.value) {
+            return const SizedBox.shrink();
+          }
+          return GestureDetector(
+            onTap: onVerifyOfflineEmail,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEDF4FF),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFF93C5FD)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E6BFF),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.mark_email_read_outlined,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Server is back online — Verify email',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF17162A),
+                          ),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'Tap to verify your email via OTP and save your shop online',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: Color(0xFF1E6BFF),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
       Text.rich(
           TextSpan(children: [
             const TextSpan(text: 'Hi, '),
@@ -3813,6 +3960,297 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
             ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _OfflineOtpVerifyDialog extends StatefulWidget {
+  const _OfflineOtpVerifyDialog({
+    required this.user,
+    required this.api,
+  });
+
+  final JengaUser user;
+  final JengaApiService api;
+
+  @override
+  State<_OfflineOtpVerifyDialog> createState() =>
+      _OfflineOtpVerifyDialogState();
+}
+
+class _OfflineOtpVerifyDialogState extends State<_OfflineOtpVerifyDialog> {
+  final TextEditingController _otpCtrl = TextEditingController();
+  final TextEditingController _passwordCtrl = TextEditingController();
+  bool _sending = true;
+  bool _submitting = false;
+  bool _codeSent = false;
+  bool _obscurePassword = true;
+  String? _error;
+
+  bool get _needsPasswordField =>
+      (JengaDB.instance.ephemeralSessionPassword ?? '').length < 8;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_sendOtp());
+  }
+
+  @override
+  void dispose() {
+    _otpCtrl.dispose();
+    _passwordCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendOtp() async {
+    if (mounted) {
+      setState(() {
+        _sending = true;
+        _error = null;
+      });
+    }
+    try {
+      final response = await widget.api.requestEmailOtpResponse(
+        widget.user.email,
+        purpose: 'account_verification',
+      );
+      if (!mounted) return;
+      if (response?.data['success'] == true) {
+        setState(() {
+          _codeSent = true;
+          _sending = false;
+        });
+      } else {
+        setState(() {
+          _sending = false;
+          _error = response?.data['message'] as String? ??
+              'Could not send verification code. Check your connection and try again.';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = 'Could not send verification code. Try again.';
+      });
+    }
+  }
+
+  Future<void> _verifyAndSave() async {
+    final otp = _otpCtrl.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
+      setState(() => _error = 'Enter the 6-digit code sent to your email.');
+      return;
+    }
+
+    final password =
+        JengaDB.instance.ephemeralSessionPassword ?? _passwordCtrl.text;
+    if (password.length < 8) {
+      setState(() => _error = 'Enter your password (at least 8 characters).');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+
+    try {
+      final verificationToken =
+          await widget.api.verifyEmailOtp(widget.user.email, otp);
+      if (verificationToken == null) {
+        throw const FormatException(
+          'That code is invalid or expired. Request another code and try again.',
+        );
+      }
+
+      final db = JengaDB.instance;
+      final migrationItems = await db.stockMetadataForMigration(widget.user.id);
+      final hasPendingImages =
+          db.items.any((it) => it.imageUrl.startsWith('data:image/'));
+      final hasPendingStock =
+          migrationItems.isNotEmpty || await db.hasPendingStockSync();
+      final prefs = await SharedPreferences.getInstance();
+      final marketingOptIn =
+          prefs.getBool('jengabiz_pref_marketing_opt_in') ?? false;
+      final cookiesAccepted =
+          prefs.getInt('jengabiz_terms_acceptance_version') != null;
+
+      final createResponse = await widget.api.createAccount(
+        email: widget.user.email,
+        verificationToken: verificationToken,
+        name: widget.user.name,
+        shopName: widget.user.shopName,
+        phone: widget.user.phone,
+        county: widget.user.county,
+        referralCode: widget.user.referralCode,
+        marketingOptIn: marketingOptIn,
+        cookiesAccepted: cookiesAccepted,
+        password: password,
+        items: migrationItems,
+        migrate: true,
+      );
+
+      Map<String, dynamic>? authData;
+      if (createResponse?.succeeded == true) {
+        authData = createResponse!.data;
+      } else if (createResponse?.statusCode == 409) {
+        final loginResponse =
+            await widget.api.loginAccount(widget.user.email, password);
+        if (loginResponse?.succeeded == true) {
+          authData = loginResponse!.data;
+        } else {
+          throw FormatException(
+            loginResponse?.data['message'] as String? ??
+                'This email already exists online. Enter its current password to sync.',
+          );
+        }
+      } else {
+        throw FormatException(
+          createResponse?.data['message'] as String? ??
+              'Could not save account online yet. Try again.',
+        );
+      }
+
+      final token = authData['sessionToken'];
+      final profile = authData['user'];
+      if (token is! String || profile is! Map) {
+        throw const FormatException(
+            'JengaBiz returned an incomplete verification response.');
+      }
+
+      await widget.api.saveSession(
+        token,
+        email: profile['email'] as String? ?? widget.user.email,
+        syncSigningKey: authData['syncSigningKey'] as String?,
+      );
+      await db.persistAuthenticatedAccount(
+        profile: Map<String, dynamic>.from(profile),
+        password: password,
+      );
+      await db.clearPendingOfflineSignup(widget.user.email);
+      if (hasPendingImages || hasPendingStock) {
+        await db.markStockSyncPendingForCurrentUser();
+        await db.syncStockWithServer();
+      }
+      unawaited(db.syncPendingProfileImage().catchError((_) => false));
+      unawaited(FirebasePushService.instance.initialize());
+      unawaited(SecurityCameraService.instance.syncPendingCaptures());
+
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = e is FormatException
+            ? e.message
+            : 'Could not verify and save right now. Try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: const Text(
+        'Verify Email & Save Online',
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF17162A),
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _sending
+                  ? 'Sending a 6-digit verification code to ${widget.user.email}...'
+                  : _codeSent
+                      ? 'Enter the 6-digit code sent to ${widget.user.email} so your account and offline shop save to JengaBiz.'
+                      : 'Verify ${widget.user.email} to back up your shop online.',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+            ),
+            const SizedBox(height: 14),
+            if (_needsPasswordField) ...[
+              TextField(
+                controller: _passwordCtrl,
+                obscureText: _obscurePassword,
+                decoration: InputDecoration(
+                  labelText: 'Account Password',
+                  hintText: 'At least 8 characters',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            TextField(
+              controller: _otpCtrl,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: InputDecoration(
+                labelText: '6-Digit Email Code',
+                hintText: '123456',
+                counterText: '',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _sending || _submitting ? null : _sendOtp,
+                child: const Text('Resend code'),
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _error!,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: Color(0xFFD23B52),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Later'),
+        ),
+        ElevatedButton(
+          onPressed: _submitting ? null : _verifyAndSave,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF1E6BFF),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          child: Text(_submitting ? 'Saving...' : 'Verify & Save'),
         ),
       ],
     );

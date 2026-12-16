@@ -309,6 +309,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         return Icons.person_outline_rounded;
       case 'update':
         return Icons.system_update_alt_rounded;
+      case 'verify_email':
+        return Icons.mark_email_read_outlined;
       case 'link':
         return Icons.open_in_new_rounded;
       default:

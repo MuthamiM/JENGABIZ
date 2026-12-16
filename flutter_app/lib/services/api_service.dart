@@ -335,7 +335,11 @@ class JengaApiService {
           .transform(utf8.decoder)
           .join()
           .timeout(timeout);
-      _markOnline();
+      if (res.statusCode >= 500 || res.statusCode == 408) {
+        _markOffline();
+      } else {
+        _markOnline();
+      }
       if (body.isEmpty) {
         return JengaApiResponse(res.statusCode, const {});
       }
@@ -351,21 +355,45 @@ class JengaApiService {
       _markOffline();
     } on HandshakeException {
       _markOffline();
-    } catch (_) {}
+    } catch (_) {
+      _markOffline();
+    }
     return null;
   }
 
-  Future<Map<String, dynamic>?> _postJson(
-          String path, Map<String, dynamic> payload) async =>
-      (await _requestJson('POST', path, payload: payload))?.data;
+  static bool isServerUnavailable(JengaApiResponse? response) =>
+      response == null || response.statusCode >= 500 || response.statusCode == 408;
+
+  Future<bool> checkServerHealth({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final response = await _requestJson('GET', '/health', timeout: timeout);
+    return response != null &&
+        response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        (response.data['status'] == 'ok' || response.data['success'] == true);
+  }
+
+  /// Send the account verification code to the address entered at sign-up.
+  Future<JengaApiResponse?> requestEmailOtpResponse(
+    String email, {
+    String purpose = 'account_verification',
+    Duration timeout = const Duration(seconds: 6),
+  }) =>
+      _requestJson(
+        'POST',
+        '/email-auth/request-otp',
+        payload: {
+          'email': email.trim().toLowerCase(),
+          'purpose': purpose,
+        },
+        timeout: timeout,
+      );
 
   /// Send the account verification code to the address entered at sign-up.
   Future<Map<String, dynamic>?> requestEmailOtp(String email,
-          {String purpose = 'account_verification'}) =>
-      _postJson('/email-auth/request-otp', {
-        'email': email.trim().toLowerCase(),
-        'purpose': purpose,
-      });
+          {String purpose = 'account_verification'}) async =>
+      (await requestEmailOtpResponse(email, purpose: purpose))?.data;
 
   /// Verify a one-time email code and receive a short-lived registration grant.
   Future<String?> verifyEmailOtp(String email, String otp) async {
@@ -394,11 +422,20 @@ class JengaApiService {
         'newPassword': newPassword,
       });
 
-  Future<JengaApiResponse?> loginAccount(String email, String password) =>
-      _requestJson('POST', '/email-auth/login', payload: {
-        'email': email.trim().toLowerCase(),
-        'password': password,
-      });
+  Future<JengaApiResponse?> loginAccount(
+    String email,
+    String password, {
+    Duration timeout = const Duration(seconds: 10),
+  }) =>
+      _requestJson(
+        'POST',
+        '/email-auth/login',
+        payload: {
+          'email': email.trim().toLowerCase(),
+          'password': password,
+        },
+        timeout: timeout,
+      );
 
   Future<JengaApiResponse?> requestSuspendedAccountSupport({
     required String email,
