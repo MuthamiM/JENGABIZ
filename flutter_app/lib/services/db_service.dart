@@ -18,6 +18,7 @@ import 'password_hasher.dart';
 import 'profile_image_cache_service.dart';
 import 'secure_local_vault.dart';
 import 'stock_image_cache_service.dart';
+import 'stock_notification_service.dart';
 
 class JengaUser {
   final String id;
@@ -149,6 +150,7 @@ class JengaDB {
   static final JengaDB instance = JengaDB._();
   static const MethodChannel _stockWidgetChannel =
       MethodChannel('com.dukaledger.duka_ledger/widget');
+  static const String _localSessionActiveKey = 'jengabiz_local_session_active';
   JengaDB._();
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
@@ -163,6 +165,14 @@ class JengaDB {
   Timer? _backgroundSyncTimer;
   final ValueNotifier<int> inventoryRevision = ValueNotifier<int>(0);
   final ValueNotifier<bool> hasUnsyncedStock = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> needsOnlineEmailVerification =
+      ValueNotifier<bool>(false);
+  final ValueNotifier<bool> serverOnlineForVerification =
+      ValueNotifier<bool>(false);
+  String? _ephemeralSessionPassword;
+  String? get ephemeralSessionPassword => _ephemeralSessionPassword;
+  void setEphemeralSessionPassword(String? password) =>
+      _ephemeralSessionPassword = password;
   String nearestHubName = 'Industrial Area Logistics Point';
   double nearestHubDistanceKm = 4.2;
   double? latitude;
@@ -198,12 +208,13 @@ class JengaDB {
         }
       }
 
+      final localSessionActive = prefs.getBool(_localSessionActiveKey) ?? false;
       if (users.isNotEmpty) {
         final currentUserId = prefs.getString('current_user_id');
         if (currentUserId != null) {
           final match = users.where((u) => u.id == currentUserId);
           currentUser = match.isNotEmpty ? match.first : users.first;
-        } else {
+        } else if (localSessionActive) {
           currentUser = users.first;
         }
       }
@@ -218,6 +229,16 @@ class JengaDB {
         if (savedAccount != null) {
           currentUser = savedAccount;
         }
+      } else if (localSessionActive && currentUser != null) {
+        shouldResumeSavedSession = true;
+      }
+
+      if (api.authToken == null && currentUser != null) {
+        needsOnlineEmailVerification.value =
+            await isPendingOfflineVerification(currentUser!.email);
+      } else {
+        needsOnlineEmailVerification.value = false;
+        serverOnlineForVerification.value = false;
       }
 
       final targetOwnerId =
@@ -319,12 +340,19 @@ class JengaDB {
 
   /// Refresh an existing sign-in after the local app has already opened.
   /// Network failures keep the saved session; only an explicit 401 revokes it.
-  Future<bool> refreshSavedSession() async {
+  Future<bool> refreshSavedSession({JengaApiService? apiService}) async {
     if (!isInitialized) await init();
-    final api = JengaApiService.instance;
+    final api = apiService ?? JengaApiService.instance;
     if (api.authToken == null ||
         api.sessionEmail == null ||
         api.sessionEmail!.trim().isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      final localSessionActive = prefs.getBool(_localSessionActiveKey) ?? false;
+      if (localSessionActive && currentUser != null) {
+        shouldResumeSavedSession = true;
+        unawaited(checkServerOnlineAndSync(apiService: api));
+        return true;
+      }
       shouldResumeSavedSession = false;
       return false;
     }
@@ -546,8 +574,10 @@ class JengaDB {
       inventoryOwnerId = user.id;
     }
     currentUser = user;
+    shouldResumeSavedSession = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('current_user_id', user.id);
+    await prefs.setBool(_localSessionActiveKey, true);
     hasUnsyncedStock.value = prefs.getBool(_stockSyncKey(user.id)) ?? false;
     await _persistItemsLocally();
     prefetchStockImages();
@@ -927,6 +957,7 @@ class JengaDB {
     users.add(user);
     await _saveLocalPasswordCredential(user);
     currentUser = user;
+    shouldResumeSavedSession = true;
     if (existingLocalStock != null) {
       items = existingLocalStock;
     } else {
@@ -936,6 +967,7 @@ class JengaDB {
     final prefs = await SharedPreferences.getInstance();
     await _persistUsersList(prefs);
     await prefs.setString('current_user_id', user.id);
+    await prefs.setBool(_localSessionActiveKey, true);
     await _persistItemsLocally();
     prefetchStockImages();
     await NotificationCenterService.instance.setAccountScope(user.email);
@@ -1099,12 +1131,148 @@ class JengaDB {
     return difference == 0;
   }
 
+  String _pendingOfflineSignupKey(String email) =>
+      'jengabiz_pending_offline_signup_${email.trim().toLowerCase()}';
+
+  String _pendingOfflineVerifyKey(String email) =>
+      'jengabiz_pending_offline_verify_${email.trim().toLowerCase()}';
+
+  String _pendingOfflineNotifiedKey(String email) =>
+      'jengabiz_offline_verify_notified_${email.trim().toLowerCase()}';
+
+  Future<void> markPendingOfflineSignup(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pendingOfflineSignupKey(normalized), true);
+    await markPendingOfflineVerification(normalized);
+  }
+
+  Future<bool> isPendingOfflineSignup(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_pendingOfflineSignupKey(normalized)) ?? false;
+  }
+
+  Future<void> clearPendingOfflineSignup(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pendingOfflineSignupKey(normalized), false);
+    await clearPendingOfflineVerification(normalized);
+  }
+
+  Future<void> markPendingOfflineVerification(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pendingOfflineVerifyKey(normalized), true);
+    await prefs.setBool(_pendingOfflineNotifiedKey(normalized), false);
+    if (currentUser?.email.toLowerCase() == normalized &&
+        JengaApiService.instance.authToken == null) {
+      needsOnlineEmailVerification.value = true;
+    }
+  }
+
+  Future<bool> isPendingOfflineVerification(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getBool(_pendingOfflineVerifyKey(normalized)) ?? false) ||
+        (prefs.getBool(_pendingOfflineSignupKey(normalized)) ?? false);
+  }
+
+  Future<void> clearPendingOfflineVerification(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pendingOfflineVerifyKey(normalized), false);
+    await prefs.setBool(_pendingOfflineNotifiedKey(normalized), false);
+    needsOnlineEmailVerification.value = false;
+    serverOnlineForVerification.value = false;
+    _ephemeralSessionPassword = null;
+    await NotificationCenterService.instance
+        .markOfflineVerificationDone(normalized);
+  }
+
+  Future<bool> checkServerOnlineAndSync({
+    JengaApiService? apiService,
+    bool notifyIfOfflineUser = true,
+  }) async {
+    final api = apiService ?? JengaApiService.instance;
+    final user = currentUser;
+    if (user == null) return false;
+
+    if (api.authToken != null &&
+        api.sessionEmail?.trim().toLowerCase() == user.email.toLowerCase()) {
+      needsOnlineEmailVerification.value = false;
+      serverOnlineForVerification.value = false;
+      final hasPending = await hasPendingStockSync();
+      var synced = false;
+      if (hasPending) {
+        synced = await syncStockWithServer();
+      }
+      unawaited(syncPendingProfileImage().catchError((_) => false));
+      return synced;
+    }
+
+    final pendingVerify = await isPendingOfflineVerification(user.email);
+    needsOnlineEmailVerification.value = pendingVerify;
+    if (!pendingVerify) {
+      serverOnlineForVerification.value = false;
+      return false;
+    }
+
+    final reachable = await api.checkServerHealth();
+    serverOnlineForVerification.value = reachable;
+    final prefs = await SharedPreferences.getInstance();
+    final notifiedKey = _pendingOfflineNotifiedKey(user.email);
+    if (!reachable) {
+      await prefs.setBool(notifiedKey, false);
+      return false;
+    }
+
+    final alreadyNotified = prefs.getBool(notifiedKey) ?? false;
+    if (notifyIfOfflineUser && !alreadyNotified) {
+      await prefs.setBool(notifiedKey, true);
+      await StockNotificationService.instance.notifyOfflineVerificationOnline(
+        email: user.email,
+      );
+    }
+    return true;
+  }
+
+  Future<List<Map<String, dynamic>>> stockMetadataForMigration(
+      String userId) async {
+    final raw = await stockForAccount(userId);
+    return raw.map((item) {
+      final copy = Map<String, dynamic>.from(item);
+      final imageUrl = copy['imageUrl'] as String? ?? '';
+      if (imageUrl.startsWith('data:image/')) {
+        copy['imageUrl'] = '';
+      }
+      return copy;
+    }).toList();
+  }
+
+  Future<void> markStockSyncPendingForCurrentUser() async {
+    final ownerId = currentUser?.id ?? inventoryOwnerId;
+    if (ownerId == null || ownerId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_stockSyncKey(ownerId), true);
+    hasUnsyncedStock.value = true;
+  }
+
   Future<void> logout() async {
     _backgroundSyncTimer?.cancel();
     _backgroundSyncTimer = null;
     currentUser = null;
     shouldResumeSavedSession = false;
     hasUnsyncedStock.value = false;
+    needsOnlineEmailVerification.value = false;
+    serverOnlineForVerification.value = false;
+    _ephemeralSessionPassword = null;
     ProfileImageCacheService.instance.clearMemory();
     StockImageCacheService.instance.clearMemory();
     final deviceToken = FirebasePushService.instance.currentToken;
@@ -1113,6 +1281,7 @@ class JengaDB {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('current_user_id');
+      await prefs.setBool(_localSessionActiveKey, false);
     } catch (_) {
       // The in-memory account and secure API session are already cleared.
     }
@@ -1128,10 +1297,14 @@ class JengaDB {
     currentUser = null;
     shouldResumeSavedSession = false;
     hasUnsyncedStock.value = false;
+    needsOnlineEmailVerification.value = false;
+    serverOnlineForVerification.value = false;
+    _ephemeralSessionPassword = null;
     ProfileImageCacheService.instance.clearMemory();
     StockImageCacheService.instance.clearMemory();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('current_user_id');
+    await prefs.setBool(_localSessionActiveKey, false);
     await NotificationCenterService.instance.setAccountScope(null);
     inventoryRevision.value++;
   }

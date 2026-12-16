@@ -1,10 +1,10 @@
 {
-  "version_name": "1.1.40",
-  "version_code": 51,
-  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.40/JengaBiz-1.1.40.apk",
-  "sha256": "451311dbe40d65774a3b4a8b50f94134168da91d8a3cc24eae37934d1fe9b607",
+  "version_name": "1.1.41",
+  "version_code": 52,
+  "apk_url": "https://jengabiz.mftechnologies.org/downloads/v1.1.41/JengaBiz-1.1.41.apk",
+  "sha256": "4c291c91161083faae29d2bde107c9d591195e56ff64a1ad795b762a83076fd8",
   "release_notes": [
-    "Fix stock photo download completion so product images display immediately and persist cleanly on disk.",
-    "Redesign Admin Media & TeleDrive with a strict blue, black, and white macOS gallery view."
+    "Enable offline Sign Up and Sign In when the server is unreachable or returns gateway errors, persisting sessions across restarts.",
+    "Notify offline users via in-app and device notifications when the server returns online to verify their email via OTP and save their shop to the server."
   ]
 }
