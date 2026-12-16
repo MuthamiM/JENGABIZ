@@ -135,11 +135,20 @@ class _AuthScreenState extends State<AuthScreen> {
 
       if (!isSignUp) {
         final user = JengaDB.instance.findUser(email);
+        final localPasswordValid = user?.passwordHash == null
+            ? user != null
+            : await JengaDB.instance.verifyLocalPassword(email, password);
         final api = _api;
         if (api.authToken != null && api.sessionEmail != email.toLowerCase()) {
           await api.clearSession();
         }
-        final response = await api.loginAccount(email, password);
+        final response = await api.loginAccount(
+          email,
+          password,
+          timeout: localPasswordValid
+              ? const Duration(seconds: 4)
+              : const Duration(seconds: 6),
+        );
         if (response?.succeeded == true) {
           final stockSynced =
               await _activateRemoteAccount(response!.data, password);
@@ -161,18 +170,21 @@ class _AuthScreenState extends State<AuthScreen> {
           );
         }
 
-        final localPasswordValid = user?.passwordHash == null
-            ? user != null
-            : await JengaDB.instance.verifyLocalPassword(email, password);
         if (localPasswordValid && response?.statusCode == 401) {
           _needsAccountMigration = true;
           await _requestEmailCode(email);
           return;
         }
         if (localPasswordValid &&
-            response == null &&
-            user?.passwordHash != null) {
-          await JengaDB.instance.login(email, password);
+            JengaApiService.isServerUnavailable(response)) {
+          if (user?.passwordHash != null) {
+            await JengaDB.instance.login(email, password);
+          } else if (user != null) {
+            await JengaDB.instance.setPasswordForLegacyAccount(email, password);
+          }
+          JengaDB.instance.setEphemeralSessionPassword(password);
+          await JengaDB.instance.markPendingOfflineVerification(email);
+          await JengaDB.instance.markStockSyncPendingForCurrentUser();
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -197,7 +209,8 @@ class _AuthScreenState extends State<AuthScreen> {
           await _requestEmailCode(email);
           return;
         }
-        if (response?.statusCode == 401 || !localPasswordValid) {
+        if (response?.statusCode == 401 ||
+            (user != null && !localPasswordValid)) {
           throw const FormatException('Email or password is incorrect.');
         }
         throw const FormatException(
@@ -239,15 +252,30 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _requestEmailCode(String email) async {
-    final response = await _api.requestEmailOtp(
+    final response = await _api.requestEmailOtpResponse(
       email,
       purpose: _isPasswordReset ? 'password_reset' : 'account_verification',
     );
-    if (response?['success'] != true) {
-      if (response?['code'] == 'ACCOUNT_SUSPENDED') {
-        _applySuspensionSupport(response?['support']);
+    if (isSignUp &&
+        !_isPasswordReset &&
+        JengaApiService.isServerUnavailable(response)) {
+      await _createOfflineAccount(
+        name: _nameCtrl.text.trim(),
+        shopName: _shopCtrl.text.trim(),
+        phone: _phoneCtrl.text.trim(),
+        email: email,
+        password: _passwordCtrl.text,
+        county: _detectedReferralCounty ?? '',
+        referralCode: _referralCodeCtrl.text.trim().toUpperCase(),
+      );
+      return;
+    }
+    final data = response?.data;
+    if (data?['success'] != true) {
+      if (data?['code'] == 'ACCOUNT_SUSPENDED') {
+        _applySuspensionSupport(data?['support']);
       }
-      throw HttpException(response?['message'] as String? ??
+      throw HttpException(data?['message'] as String? ??
           'Could not send an email code. Check your connection and try again.');
     }
     if (!mounted) return;
@@ -256,6 +284,41 @@ class _AuthScreenState extends State<AuthScreen> {
       _otpCtrl.clear();
       _error = null;
     });
+  }
+
+  Future<void> _createOfflineAccount({
+    required String name,
+    required String shopName,
+    required String phone,
+    required String email,
+    required String password,
+    String county = '',
+    String referralCode = '',
+  }) async {
+    await JengaDB.instance.createAccount(
+      name: name,
+      shopName: shopName,
+      phone: phone,
+      email: email,
+      password: password,
+      county: county,
+      referralCode: referralCode,
+    );
+    JengaDB.instance.setEphemeralSessionPassword(password);
+    await JengaDB.instance.markPendingOfflineSignup(email);
+    await JengaDB.instance.markStockSyncPendingForCurrentUser();
+    await _recordTermsAcceptance();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Account created offline. It will sync to JengaBiz when the connection returns.',
+          ),
+          backgroundColor: Color(0xFF1E6BFF),
+        ),
+      );
+      widget.onSuccess();
+    }
   }
 
   void _startPasswordReset() {
@@ -367,6 +430,9 @@ class _AuthScreenState extends State<AuthScreen> {
       profile: Map<String, dynamic>.from(profile),
       password: password,
     );
+    await JengaDB.instance.clearPendingOfflineSignup(
+      profile['email'] as String? ?? '',
+    );
     unawaited(FirebasePushService.instance.initialize());
     return JengaDB.instance.syncStockWithServer();
   }
@@ -432,7 +498,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
       final migrationItems =
           !isSignUp && _needsAccountMigration && localUser != null
-              ? await JengaDB.instance.stockForAccount(localUser.id)
+              ? await JengaDB.instance.stockMetadataForMigration(localUser.id)
               : <Map<String, dynamic>>[];
       final response = await _api.createAccount(
         email: _emailCtrl.text.trim(),

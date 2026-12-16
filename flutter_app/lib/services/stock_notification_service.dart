@@ -216,4 +216,41 @@ class StockNotificationService {
       // Notification failures must not interrupt a saved sale.
     }
   }
+
+  /// Sends both an in-app notification and a local OS notification when the
+  /// server returns online for an offline account that needs email OTP verify.
+  Future<void> notifyOfflineVerificationOnline({
+    required String email,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final recorded = await NotificationCenterService.instance
+        .recordOfflineVerificationPrompt(email: normalized);
+
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!(preferences.getBool(preferenceKey) ?? true)) return;
+      await initialize();
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          channelDescription: 'Alerts when a product needs restocking.',
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/ic_launcher',
+        ),
+        iOS: DarwinNotificationDetails(),
+      );
+      await _notifications.show(
+        (normalized.hashCode ^ 0x20000000) & 0x7fffffff,
+        recorded.title,
+        recorded.body,
+        details,
+        payload: recorded.id,
+      );
+    } catch (_) {
+      // Notification failures must not block offline work.
+    }
+  }
 }
