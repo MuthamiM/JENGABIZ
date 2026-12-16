@@ -336,6 +336,8 @@ class JengaNotification {
         return 'Open Profile';
       case 'update':
         return 'Check Update';
+      case 'verify_email':
+        return 'Verify Email (OTP)';
       default:
         return 'Open';
     }
@@ -352,6 +354,8 @@ class JengaNotification {
         return 'profile';
       case 'update':
         return 'update';
+      case 'verify_email':
+        return 'verify_email';
       default:
         return 'open';
     }
@@ -654,6 +658,61 @@ class NotificationCenterService extends ChangeNotifier {
     } catch (_) {}
     notifyListeners();
     return notif;
+  }
+
+  /// Records an in-app notification reminding an offline user to verify their
+  /// email via OTP now that the server is back online.
+  Future<JengaNotification> recordOfflineVerificationPrompt({
+    required String email,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    await ensureInitialized(accountScope: normalized);
+    final id = 'offline_verify_${normalizeScope(normalized)}';
+    final notif = JengaNotification(
+      id: id,
+      title: 'Server is back online',
+      body:
+          'Verify $normalized with a 6-digit email OTP to save and back up your shop online.',
+      timestamp: DateTime.now(),
+      type: NotificationType.security,
+      isRead: false,
+      isPush: false,
+      route: 'verify_email',
+      actions: const [
+        NotificationAction(
+          label: 'Verify Email (OTP)',
+          iconKey: 'verify_email',
+          route: 'verify_email',
+        ),
+      ],
+      payload: {
+        'email': normalized,
+        'route': 'verify_email',
+        'alertType': 'offline_verify_email',
+      },
+    );
+    _upsertInMemory(notif, preserveReadIfExists: false);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistCurrentScope(prefs);
+    } catch (_) {}
+    notifyListeners();
+    return notif;
+  }
+
+  Future<void> markOfflineVerificationDone(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final id = 'offline_verify_${normalizeScope(normalized)}';
+    final idx = _notifications.indexWhere((n) => n.id == id);
+    if (idx >= 0) {
+      _notifications[idx].isRead = true;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await _persistCurrentScope(prefs);
+      } catch (_) {}
+      notifyListeners();
+    }
   }
 
   /// Called when the user taps an FCM push notification (background/terminated)

@@ -459,75 +459,75 @@ class _StockScreenState extends State<StockScreen> {
           Expanded(
             child: CustomScrollView(
               slivers: [
-                  SliverToBoxAdapter(child: _statusFilters()),
-                  SliverToBoxAdapter(child: _categoryFilters()),
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Showing ${displayed.length} of ${allItems.length} items',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF706C81),
-                              ),
+                SliverToBoxAdapter(child: _statusFilters()),
+                SliverToBoxAdapter(child: _categoryFilters()),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Showing ${displayed.length} of ${allItems.length} items',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF706C81),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _sortLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.end,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: kBlue,
-                              ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _sortLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: kBlue,
                             ),
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(16, 2, 16, 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '+ restocks one unit  ·  − records one sale  ·  edit changes product details',
+                        style:
+                            TextStyle(fontSize: 10, color: Color(0xFF706C81)),
                       ),
                     ),
                   ),
-                  const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(16, 2, 16, 6),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '+ restocks one unit  ·  − records one sale  ·  edit changes product details',
-                          style:
-                              TextStyle(fontSize: 10, color: Color(0xFF706C81)),
-                        ),
+                ),
+                if (displayed.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _emptyState(allItems.isEmpty),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) => _buildItemCard(displayed[index]),
+                        childCount: displayed.length,
                       ),
                     ),
                   ),
-                  if (displayed.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _emptyState(allItems.isEmpty),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) => _buildItemCard(displayed[index]),
-                          childCount: displayed.length,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
+          ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
