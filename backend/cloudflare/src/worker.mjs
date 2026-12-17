@@ -35,9 +35,9 @@ const SYNC_NONCE_TTL_MS = 10 * 60 * 1000;
 const ADMIN_LOGIN_PATH = '/email-auth/admin/login';
 const ADMIN_ME_PATH = '/email-auth/admin/me';
 const ADMIN_LOGOUT_PATH = '/email-auth/admin/logout';
-const ADMIN_CHECK_INSTALLS_PATH = '/email-auth/admin/devices/check-installs';
+const ADMIN_CHECK_INSTALLS_PATHS = new Set(['/email-auth/admin/check-installs', '/email-auth/admin/devices/check-installs']);
 const ADMIN_PUSH_UPDATE_PATH = '/email-auth/admin/devices/push-update';
-const ADMIN_BROADCAST_PATH = '/email-auth/admin/messaging/send';
+const ADMIN_BROADCAST_PATHS = new Set(['/email-auth/admin/messaging/broadcast', '/email-auth/admin/messaging/send']);
 
 const ADMIN_READ_PATHS = new Set([
   '/email-auth/admin/overview',
@@ -406,7 +406,11 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
     const adminMediaSecurityMatch = path.match(/^\/email-auth\/admin\/media\/security\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,128})$/);
 
     const isAdminRead = method === 'GET' && (ADMIN_READ_PATHS.has(path) || adminUserMatch || adminMediaStockMatch || adminMediaProfileMatch || adminMediaSecurityMatch);
-    const isAdminWrite = method === 'POST' && [ADMIN_LOGIN_PATH, ADMIN_LOGOUT_PATH, ADMIN_CHECK_INSTALLS_PATH, ADMIN_PUSH_UPDATE_PATH, ADMIN_BROADCAST_PATH].includes(path) ||
+    const isAdminWrite = method === 'POST' && (
+      [ADMIN_LOGIN_PATH, ADMIN_LOGOUT_PATH, ADMIN_PUSH_UPDATE_PATH].includes(path) ||
+      ADMIN_CHECK_INSTALLS_PATHS.has(path) ||
+      ADMIN_BROADCAST_PATHS.has(path)
+    ) ||
       method === 'POST' && Boolean(adminRevokeSessionsMatch) ||
       method === 'PUT' && Boolean(adminStatusMatch);
     const isAdminRoute = isAdminRead || isAdminWrite;
@@ -608,7 +612,7 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
           ...summary,
         });
       }
-      if (path === ADMIN_BROADCAST_PATH) {
+      if (ADMIN_BROADCAST_PATHS.has(path)) {
         const channel = typeof payload?.channel === 'string' ? payload.channel.trim() : '';
         const segment = typeof payload?.segment === 'string' ? payload.segment.trim() : '';
         const subject = typeof payload?.subject === 'string' ? payload.subject.trim().slice(0, 140) : '';
@@ -672,7 +676,7 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
       if (path === '/email-auth/admin/admins') {
         return jsonResponse(200, { success: true, admins: await store.listAdminAccounts() });
       }
-      if (path === ADMIN_CHECK_INSTALLS_PATH) {
+      if (ADMIN_CHECK_INSTALLS_PATHS.has(path)) {
         const targetAccountId = typeof payload?.accountId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(payload.accountId.trim()) ? payload.accountId.trim() : null;
         const devices = await store.listAllNotificationDevices(targetAccountId);
         let installed = 0; let uninstalled = 0; let errors = 0; const checkedAt = now();
