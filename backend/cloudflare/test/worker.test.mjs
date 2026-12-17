@@ -225,11 +225,15 @@ test('Cloudflare Worker serves health, landing assets, APK R2/redirect, and full
   // Admin login & overview/media verification
   const admLogin = await (await call('/email-auth/admin/login', { method: 'POST', body: { email: 'admin@mftechnologies.org', password: 'AdminPass123!' } })).json();
   assert.equal(admLogin.success, true);
-  const ov = await (await call('/email-auth/admin/overview', { token: admLogin.adminToken })).json();
+  assert.ok(admLogin.sessionToken);
+  assert.equal(admLogin.sessionToken, admLogin.adminToken);
+  const ov = await (await call('/email-auth/admin/overview', { token: admLogin.sessionToken })).json();
   assert.equal(ov.totals.shops, 1);
   assert.equal(ov.totals.products, 1);
-  const media = await (await call('/email-auth/admin/media', { token: admLogin.adminToken })).json();
+  const media = await (await call('/email-auth/admin/media', { token: admLogin.sessionToken })).json();
   assert.equal(media.summary.withPhotos, 1);
+  const chk = await call('/email-auth/admin/check-installs', { method: 'POST', token: admLogin.sessionToken, body: {} });
+  assert.equal(chk.status, 200);
 });
 
 test('Migrated AES-256-GCM JBENC1 blobs and scrypt password hashes from legacy SQLite work identically', async () => {
