@@ -368,10 +368,16 @@ class JengaApiService {
     Duration timeout = const Duration(seconds: 5),
   }) async {
     final response = await _requestJson('GET', '/health', timeout: timeout);
-    return response != null &&
-        response.statusCode >= 200 &&
-        response.statusCode < 300 &&
-        (response.data['status'] == 'ok' || response.data['success'] == true);
+    if (response == null ||
+        response.statusCode < 200 ||
+        response.statusCode >= 300) {
+      return false;
+    }
+    final status =
+        response.data['status']?.toString().trim().toLowerCase() ?? '';
+    return status == 'ok' ||
+        status == 'healthy' ||
+        response.data['success'] == true;
   }
 
   /// Send the account verification code to the address entered at sign-up.
