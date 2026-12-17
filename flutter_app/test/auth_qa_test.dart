@@ -619,7 +619,7 @@ void main() {
         requests.add({'method': method, 'path': uri.path, 'payload': payload});
         if (uri.path == '/health') {
           return serverOnline
-              ? const JengaApiResponse(200, {'status': 'ok'})
+              ? const JengaApiResponse(200, {'status': 'Healthy'})
               : null;
         }
         if (uri.path == '/email-auth/request-otp') {
