@@ -1193,7 +1193,7 @@
         method: 'POST',
         body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
       }, '');
-      token = result.sessionToken;
+      token = result.sessionToken || result.adminToken || '';
       setAdmin(result.admin);
       const overview = await request('/overview');
       sessionStorage.setItem(TOKEN_KEY, token);
