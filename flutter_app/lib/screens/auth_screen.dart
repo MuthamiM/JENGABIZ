@@ -135,9 +135,8 @@ class _AuthScreenState extends State<AuthScreen> {
 
       if (!isSignUp) {
         final user = JengaDB.instance.findUser(email);
-        final localPasswordValid = user?.passwordHash == null
-            ? user != null
-            : await JengaDB.instance.verifyLocalPassword(email, password);
+        final localPasswordValid = user?.passwordHash != null &&
+            await JengaDB.instance.verifyLocalPassword(email, password);
         final api = _api;
         if (api.authToken != null && api.sessionEmail != email.toLowerCase()) {
           await api.clearSession();
@@ -146,8 +145,8 @@ class _AuthScreenState extends State<AuthScreen> {
           email,
           password,
           timeout: localPasswordValid
-              ? const Duration(seconds: 4)
-              : const Duration(seconds: 6),
+              ? const Duration(seconds: 8)
+              : const Duration(seconds: 12),
         );
         if (response?.succeeded == true) {
           final stockSynced =
@@ -175,7 +174,8 @@ class _AuthScreenState extends State<AuthScreen> {
           await _requestEmailCode(email);
           return;
         }
-        if (localPasswordValid &&
+        final legacyLocalAccount = user != null && user.passwordHash == null;
+        if ((localPasswordValid || legacyLocalAccount) &&
             JengaApiService.isServerUnavailable(response)) {
           if (user?.passwordHash != null) {
             await JengaDB.instance.login(email, password);
@@ -202,15 +202,8 @@ class _AuthScreenState extends State<AuthScreen> {
                 'Too many sign-in attempts. Try again later.',
           );
         }
-        if (user?.passwordHash == null &&
-            user != null &&
-            response?.statusCode != 429) {
-          _needsAccountMigration = true;
-          await _requestEmailCode(email);
-          return;
-        }
         if (response?.statusCode == 401 ||
-            (user != null && !localPasswordValid)) {
+            (user != null && user.passwordHash != null && !localPasswordValid)) {
           throw const FormatException('Email or password is incorrect.');
         }
         throw const FormatException(

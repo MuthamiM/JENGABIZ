@@ -1,0 +1,11 @@
+{
+  "name": "jengabiz-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/worker.test.mjs",
+    "check": "npx wrangler deploy --dry-run",
+    "deploy": "bash scripts/deploy.sh"
+  }
+}

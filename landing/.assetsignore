@@ -1,0 +1,7 @@
+# Large APK and AAB release binaries exceed Workers Static Assets' 25 MiB per-file limit
+# and are served dynamically from R2 (with GitHub Releases fallback) by src/worker.mjs.
+*.apk
+*.aab
+downloads/**/*.apk
+downloads/**/*.aab
+

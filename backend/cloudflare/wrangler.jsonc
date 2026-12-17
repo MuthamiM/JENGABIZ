@@ -1,0 +1,45 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/schema.json",
+  "name": "jengabiz",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    { "pattern": "jengabiz.mftechnologies.org/*", "zone_name": "mftechnologies.org" },
+    { "pattern": "jengabiz-api.mftechnologies.org/*", "zone_name": "mftechnologies.org" },
+    { "pattern": "api.jengabiz.mftechnologies.org/*", "zone_name": "mftechnologies.org" }
+  ],
+  "assets": {
+    "directory": "../../landing",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "jengabiz-db",
+      "database_id": "1f93af32-0861-4b9d-8e31-5af470e1028e",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STORAGE",
+      "bucket_name": "jengabiz-storage"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "vars": {
+    "JENGABIZ_PUBLIC_URL": "https://jengabiz.mftechnologies.org",
+    "JENGABIZ_SUPPORT_NAME": "MF Technologies",
+    "JENGABIZ_SUPPORT_PHONE_PRIMARY": "0748329410",
+    "JENGABIZ_SUPPORT_PHONE_SECONDARY": "0712742991",
+    "JENGABIZ_ADMIN_NAME": "MF Technologies Admin",
+    "GITHUB_RELEASES_BASE_URL": "https://github.com/MuthamiM/JENGABIZ/releases/download"
+  }
+}
