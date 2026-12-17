@@ -503,6 +503,7 @@ export function createCloudflareStore(env, { now = Date.now } = {}) {
       db.prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').bind(new Date(ts).toISOString(), row.id),
     ]);
     return {
+      sessionToken: token,
       adminToken: token,
       admin: {
         id: row.id,
