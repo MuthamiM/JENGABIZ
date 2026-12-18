@@ -211,6 +211,14 @@ export function initializeAccountStore(
       points INTEGER NOT NULL CHECK (points IN (50, 75)),
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS password_history (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS password_history_account_idx ON password_history(account_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS referral_rewards_referrer_idx ON referral_rewards(referrer_account_id);
     PRAGMA user_version = 4;
   `);
@@ -1089,6 +1097,7 @@ export function createAccountStore(db, {
       const id = `usr_${randomUUID()}`;
       const createdAt = new Date(now()).toISOString();
       const salt = randomBytes(16);
+      const digest = passwordDigest(password, salt);
       const safeCounty = normalizedCounty ?? '';
       const optInInt = marketingOptIn === false ? 0 : 1;
       const cookiesAcceptedAt = cookiesAccepted === false ? '' : createdAt;
@@ -1115,9 +1124,13 @@ export function createAccountStore(db, {
         optInInt,
         cookiesAcceptedAt,
         salt.toString('hex'),
-        passwordDigest(password, salt),
+        digest,
         createdAt,
       );
+      db.prepare(`
+        INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(`pwh_${randomUUID()}`, id, salt.toString('hex'), digest, now());
       insertItems(id, items);
       if (referrer) {
         db.prepare(`
@@ -1262,17 +1275,39 @@ export function createAccountStore(db, {
   }
 
   function resetPassword(email, password) {
-    const account = db.prepare('SELECT id FROM accounts WHERE email = ?').get(email);
-    if (!account) return false;
+    const account = db.prepare('SELECT id, password_salt, password_hash FROM accounts WHERE email = ?').get(email);
+    if (!account) return { found: false, reused: false, updated: false };
+
+    const history = db.prepare('SELECT password_salt, password_hash FROM password_history WHERE account_id = ?').all(account.id);
+    const matchesHash = (saltHex, hashHex) => {
+      if (!saltHex || !hashHex) return false;
+      const candidate = Buffer.from(passwordDigest(password, Buffer.from(saltHex, 'hex')), 'hex');
+      const expected = Buffer.from(hashHex, 'hex');
+      return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+    };
+    if (matchesHash(account.password_salt, account.password_hash) || history.some((h) => matchesHash(h.password_salt, h.password_hash))) {
+      return { found: true, reused: true, updated: false };
+    }
 
     const salt = randomBytes(16);
     const digest = passwordDigest(password, salt);
+    const ts = now();
     return withTransaction(() => {
       const updated = db.prepare(`
         UPDATE accounts SET password_salt = ?, password_hash = ? WHERE id = ?
       `).run(salt.toString('hex'), digest, account.id);
+      if (history.length === 0 && account.password_salt && account.password_hash) {
+        db.prepare(`
+          INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(`pwh_${randomUUID()}`, account.id, account.password_salt, account.password_hash, Math.max(0, ts - 1));
+      }
+      db.prepare(`
+        INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(`pwh_${randomUUID()}`, account.id, salt.toString('hex'), digest, ts);
       db.prepare('DELETE FROM sessions WHERE account_id = ?').run(account.id);
-      return updated.changes === 1;
+      return { found: true, reused: false, updated: updated.changes === 1 };
     });
   }
 
