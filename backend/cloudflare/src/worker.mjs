@@ -78,6 +78,33 @@ function binaryImageResponse(stored, cacheControl = 'private, no-store', extraHe
   });
 }
 
+function safeHeaderAscii(value, fallback = '') {
+  const clean = String(value ?? fallback).replace(/[^\x20-\x7E]+/g, ' ').trim();
+  return clean || fallback;
+}
+
+async function notifyAdminPhone(env, { title, body, tags = 'bell', priority = 'default', click = '' } = {}) {
+  const webhookUrl = String(env?.ADMIN_NOTIFY_URL || '').trim();
+  if (!webhookUrl) return false;
+  try {
+    const headers = {
+      'Title': safeHeaderAscii(title, 'JengaBiz Alert').slice(0, 120),
+      'Priority': priority,
+      'Tags': safeHeaderAscii(tags, 'bell').slice(0, 64),
+    };
+    if (click) headers['Click'] = safeHeaderAscii(click);
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: String(body ?? '').slice(0, 1500),
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 function normalizeEmail(value) {
   if (typeof value !== 'string') return '';
   const cleaned = value.trim().toLowerCase();
@@ -275,6 +302,30 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const ua = request.headers.get('user-agent') || '';
+  const ip = requestIp(request);
+
+  if (/(acunetix|sqlmap|nikto|wpscan|masscan|nessus|zgrab|nmap|dirbuster|gobuster)/i.test(ua)) {
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(notifyAdminPhone(env, {
+        title: 'JengaBiz Security: Scanner Blocked',
+        body: `Blocked scanner (${ua.slice(0, 60)}) on ${path} from ${ip}`,
+        tags: 'rotating_light',
+        priority: 'high',
+      }));
+    }
+    return new Response('Forbidden', { status: 403, headers: { 'x-content-type-options': 'nosniff' } });
+  }
+  if ((/\/\./.test(path) && !path.startsWith('/.well-known/')) || /\.(sql|bak|py|sh|env|log|ini)$/i.test(path) || /\/(wp-login\.php|xmlrpc\.php)/i.test(path)) {
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(notifyAdminPhone(env, {
+        title: 'JengaBiz Security: Probe Blocked',
+        body: `Blocked probe ${path} from ${ip}`,
+        tags: 'shield',
+      }));
+    }
+    return new Response('Not Found', { status: 404, headers: { 'x-content-type-options': 'nosniff' } });
+  }
 
   if (method === 'GET' && path === '/health') {
     return jsonResponse(200, { status: 'ok', runtime: 'cloudflare-workers' });
@@ -468,12 +519,30 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
       }
       const allowed = await store.consumeRateLimit(`admin\0${requestIp(request)}\0${email}`, LOGIN_WINDOW_MS, MAX_LOGIN_FAILURES);
       if (!allowed) {
+        waitUntil(notifyAdminPhone(env, {
+          title: 'JengaBiz Security: Admin Brute-Force Locked',
+          body: `Locked out admin attempts for ${email} from ${ip}`,
+          tags: 'rotating_light',
+          priority: 'urgent',
+        }));
         return jsonResponse(429, { success: false, message: 'Too many sign-in attempts. Try again later.' });
       }
       const result = await store.adminLogin(email, password);
       if (!result) {
+        waitUntil(notifyAdminPhone(env, {
+          title: 'JengaBiz Security: Failed Admin Login',
+          body: `Failed admin sign-in for ${email} from ${ip}`,
+          tags: 'warning',
+          priority: 'high',
+        }));
         return jsonResponse(401, { success: false, message: 'Administrator email or password is incorrect.' });
       }
+      waitUntil(notifyAdminPhone(env, {
+        title: 'JengaBiz Admin Sign-In',
+        body: `${email} signed in from ${ip}`,
+        tags: 'key',
+        click: 'https://jengabiz.mftechnologies.org/admin/',
+      }));
       return jsonResponse(200, { success: true, ...result });
     }
 
@@ -508,6 +577,12 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
         if (!['active', 'suspended'].includes(status)) return jsonResponse(400, { success: false, message: 'Choose active or suspended status.' });
         const ok = await store.setCustomerStatus(adminStatusMatch[1], status);
         if (!ok) return jsonResponse(404, { success: false, message: 'Customer account was not found.' });
+        waitUntil(notifyAdminPhone(env, {
+          title: `JengaBiz Security: Account ${status.toUpperCase()}`,
+          body: `Admin ${adminSession.user.email} set ${adminStatusMatch[1]} to ${status}.`,
+          tags: 'lock',
+          priority: status === 'suspended' ? 'high' : 'default',
+        }));
         return jsonResponse(200, { success: true, status });
       }
       if (adminUserMatch) {
@@ -600,6 +675,11 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
       if (adminRevokeSessionsMatch) {
         const revoked = await store.revokeAccountSessions(adminRevokeSessionsMatch[1]);
         if (revoked === null) return jsonResponse(404, { success: false, message: 'Customer account was not found.' });
+        waitUntil(notifyAdminPhone(env, {
+          title: 'JengaBiz Security: Sessions Revoked',
+          body: `Admin ${adminSession.user.email} revoked ${revoked} session(s) for ${adminRevokeSessionsMatch[1]}.`,
+          tags: 'lock',
+        }));
         return jsonResponse(200, { success: true, revoked });
       }
       if (path === '/email-auth/admin/messaging') {
@@ -718,7 +798,15 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
         return jsonResponse(400, { success: false, message: 'Enter a valid email and password.' });
       }
       const allowed = await store.consumeRateLimit(`login\0${requestIp(request)}\0${email}`, LOGIN_WINDOW_MS, MAX_LOGIN_FAILURES);
-      if (!allowed) return jsonResponse(429, { success: false, message: 'Too many sign-in attempts. Try again later.' });
+      if (!allowed) {
+        waitUntil(notifyAdminPhone(env, {
+          title: 'JengaBiz Security: Customer Login Locked',
+          body: `Rate-limited login attempts for ${email} from ${ip}`,
+          tags: 'warning',
+          priority: 'high',
+        }));
+        return jsonResponse(429, { success: false, message: 'Too many sign-in attempts. Try again later.' });
+      }
       const res = await store.login(email, password);
       if (res?.suspended) {
         return jsonResponse(403, {
@@ -750,6 +838,13 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
       if (created.invalidReferral) return jsonResponse(400, { success: false, message: 'That referral code is invalid or cannot be used for this account.' });
       if (created.referralLocationRequired) return jsonResponse(400, { success: false, message: 'The inviter must enable location before this referral code can be used.' });
       await store.deleteGrant(proofHash);
+      waitUntil(notifyAdminPhone(env, {
+        title: `New JengaBiz Shop: ${account.shopName}`,
+        body: `${account.name} (${email})${account.county ? ` · ${account.county}` : ''}`,
+        tags: 'shopping_bags',
+        priority: 'high',
+        click: 'https://jengabiz.mftechnologies.org/admin/',
+      }));
       return jsonResponse(201, { success: true, ...created });
     }
 
@@ -789,6 +884,12 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
         (path === '/email-auth/notifications/device' && ['POST', 'DELETE'].includes(method)) ||
         (securityCaptureMatch && method === 'POST');
       if (requiresSyncSignature && !(await verifySyncSignature(request, path, rawBody, session))) {
+        waitUntil(notifyAdminPhone(env, {
+          title: 'JengaBiz Security: Sync Signature Rejected',
+          body: `Blocked unsigned/tampered ${method} ${path} for ${session.user?.email || session.id} from ${ip}`,
+          tags: 'shield',
+          priority: 'high',
+        }));
         return jsonResponse(403, {
           success: false, code: 'INVALID_SYNC_SIGNATURE',
           message: 'Signed sync verification failed. Sign in again to refresh credentials.',
@@ -981,9 +1082,17 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
         if (tokenHash) await store.deleteGrant(tokenHash);
         return jsonResponse(401, { success: false, message: 'Verify your email again before resetting your password.' });
       }
-      const ok = await store.resetPassword(email, newPassword);
+      const result = await store.resetPassword(email, newPassword);
+      if (result?.reused) {
+        return jsonResponse(400, { success: false, code: 'PASSWORD_REUSED', message: 'Choose a new password you have not used before.' });
+      }
       await store.deleteGrant(tokenHash);
-      if (!ok) return jsonResponse(404, { success: false, message: 'No account was found for this email address.' });
+      if (!result?.updated) return jsonResponse(404, { success: false, message: 'No account was found for this email address.' });
+      waitUntil(notifyAdminPhone(env, {
+        title: 'JengaBiz Security: Password Reset',
+        body: `Password updated via OTP for ${email} from ${ip}`,
+        tags: 'lock',
+      }));
       return jsonResponse(200, { success: true, message: 'Password changed. Sign in with your new password.' });
     }
 
@@ -1013,6 +1122,13 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
           html: `<p><strong>Ticket:</strong> ${ticketId}</p><p><strong>Account:</strong> ${account.email} (${account.shopName})</p><p>${reason}</p>`,
         }).catch(() => {}));
       }
+      waitUntil(notifyAdminPhone(env, {
+        title: `JengaBiz Support: ${account.shopName}`,
+        body: `${account.email} requested review (${ticketId}): ${reason.slice(0, 180)}`,
+        tags: 'warning',
+        priority: 'high',
+        click: 'https://jengabiz.mftechnologies.org/admin/',
+      }));
       return jsonResponse(201, { success: true, ticketId, message: 'Your review request was sent to MF Technologies.' });
     }
 
@@ -1044,5 +1160,32 @@ export async function handleWorkerRequest(request, env, ctx, { now = Date.now, s
 export default {
   fetch(request, env, ctx) {
     return handleWorkerRequest(request, env, ctx);
+  },
+
+  async scheduled(controller, env, ctx) {
+    const day = new Date(controller?.scheduledTime || Date.now()).toISOString().slice(0, 10);
+    const [accountsRes, itemsRes, devicesRes, referralsRes] = await Promise.all([
+      env.DB.prepare('SELECT id, email, status, marketing_opt_in, county, created_at FROM accounts').all(),
+      env.DB.prepare('SELECT account_id, id, category, image_url FROM stock_items').all(),
+      env.DB.prepare('SELECT account_id, status, app_version_code, app_version_name, last_seen_at FROM notification_devices').all(),
+      env.DB.prepare('SELECT id, referrer_account_id, referred_account_id, points, created_at FROM referrals').all(),
+    ]);
+    const accounts = accountsRes.results || [];
+    const items = itemsRes.results || [];
+    const devices = devicesRes.results || [];
+    const referrals = referralsRes.results || [];
+    if (env.STORAGE) {
+      await env.STORAGE.put(
+        `backups/${day}.json`,
+        JSON.stringify({ exportedAt: new Date().toISOString(), accounts, items, devices, referrals }),
+        { httpMetadata: { contentType: 'application/json; charset=utf-8' } },
+      );
+    }
+    ctx.waitUntil(notifyAdminPhone(env, {
+      title: 'JengaBiz Daily R2 Backup Complete',
+      body: `Backed up ${accounts.length} shops, ${items.length} stock items, ${devices.length} devices to jengabiz-storage/backups/${day}.json.`,
+      tags: 'white_check_mark',
+      priority: 'low',
+    }));
   },
 };

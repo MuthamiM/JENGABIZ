@@ -1471,8 +1471,15 @@ export function createEmailOtpHandler({
           });
         }
         const reset = accounts.resetPassword(email, newPassword);
+        if (reset?.reused) {
+          return json(response, 400, {
+            success: false,
+            code: 'PASSWORD_REUSED',
+            message: 'Choose a new password you have not used before.',
+          });
+        }
         verificationGrants.delete(tokenHash);
-        if (!reset) {
+        if (!reset?.updated) {
           return json(response, 404, {
             success: false,
             message: 'No account was found for this email address.',

@@ -41,5 +41,8 @@
     "JENGABIZ_SUPPORT_PHONE_SECONDARY": "0712742991",
     "JENGABIZ_ADMIN_NAME": "MF Technologies Admin",
     "GITHUB_RELEASES_BASE_URL": "https://github.com/MuthamiM/JENGABIZ/releases/download"
+  },
+  "triggers": {
+    "crons": ["15 3 * * *"]
   }
 }
