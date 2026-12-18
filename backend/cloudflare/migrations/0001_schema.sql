@@ -181,3 +181,12 @@ CREATE TABLE IF NOT EXISTS support_tickets (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS support_tickets_account_idx ON support_tickets(account_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS password_history (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  password_salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS password_history_account_idx ON password_history(account_id, created_at DESC);

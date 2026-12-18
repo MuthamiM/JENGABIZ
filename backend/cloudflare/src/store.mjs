@@ -397,6 +397,10 @@ export function createCloudflareStore(env, { now = Date.now } = {}) {
         createdAt,
       ),
       ...insertItemStatements(id, items),
+      db.prepare(`
+        INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(`pwh_${randomUUID()}`, id, salt, hash, now()),
     ];
 
     if (referrerRow) {
@@ -452,15 +456,41 @@ export function createCloudflareStore(env, { now = Date.now } = {}) {
   }
 
   async function resetPassword(email, password) {
-    const row = await db.prepare('SELECT id, status FROM accounts WHERE email = ?').bind(email).first();
-    if (!row) return false;
+    const row = await db.prepare('SELECT id, status, password_salt, password_hash FROM accounts WHERE email = ?').bind(email).first();
+    if (!row) return { found: false, reused: false, updated: false };
+
+    const history = (await db.prepare(
+      'SELECT password_salt, password_hash FROM password_history WHERE account_id = ?',
+    ).bind(row.id).all()).results || [];
+
+    if (verifyPassword(password, row.password_salt, row.password_hash)) {
+      return { found: true, reused: true, updated: false };
+    }
+    for (const prev of history) {
+      if (verifyPassword(password, prev.password_salt, prev.password_hash)) {
+        return { found: true, reused: true, updated: false };
+      }
+    }
+
     const salt = randomBytes(16).toString('hex');
     const hash = passwordDigest(password, Buffer.from(salt, 'hex'));
-    await db.batch([
+    const ts = now();
+    const stmts = [
       db.prepare('UPDATE accounts SET password_salt = ?, password_hash = ? WHERE id = ?').bind(salt, hash, row.id),
       db.prepare('DELETE FROM sessions WHERE account_id = ?').bind(row.id),
-    ]);
-    return true;
+    ];
+    if (history.length === 0 && row.password_salt && row.password_hash) {
+      stmts.push(
+        db.prepare('INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(`pwh_${randomUUID()}`, row.id, row.password_salt, row.password_hash, Math.max(0, ts - 1)),
+      );
+    }
+    stmts.push(
+      db.prepare('INSERT INTO password_history (id, account_id, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(`pwh_${randomUUID()}`, row.id, salt, hash, ts),
+    );
+    await db.batch(stmts);
+    return { found: true, reused: false, updated: true };
   }
 
   async function authenticate(token) {
