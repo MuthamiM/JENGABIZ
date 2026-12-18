@@ -127,6 +127,7 @@ function createTestEnv() {
 test('Cloudflare Worker serves health, landing assets, APK R2/redirect, and full OTP/auth/HMAC/media flow', async () => {
   const env = createTestEnv();
   const sentEmails = [];
+  let testNowMs = Date.now();
   const call = (path, { method = 'GET', token, body, headers = {} } = {}) => {
     const reqHeaders = new Headers(headers);
     if (token) reqHeaders.set('authorization', `Bearer ${token}`);
@@ -138,6 +139,7 @@ test('Cloudflare Worker serves health, landing assets, APK R2/redirect, and full
       body: bodyText,
     });
     return handleWorkerRequest(req, env, null, {
+      now: () => testNowMs,
       sendEmailFn: async (msg) => { sentEmails.push(msg); },
     });
   };
@@ -234,6 +236,38 @@ test('Cloudflare Worker serves health, landing assets, APK R2/redirect, and full
   assert.equal(media.summary.withPhotos, 1);
   const chk = await call('/email-auth/admin/check-installs', { method: 'POST', token: admLogin.sessionToken, body: {} });
   assert.equal(chk.status, 200);
+
+  // Password reset must reject previously used passwords
+  testNowMs += 65_000;
+  assert.equal((await call('/email-auth/request-otp', { method: 'POST', body: { email: 'shop@example.com', purpose: 'password_reset' } })).status, 200);
+  const resetOtp = sentEmails.at(-1).otp;
+  const resetV = await (await call('/email-auth/verify-otp', { method: 'POST', body: { email: 'shop@example.com', otp: resetOtp } })).json();
+  assert.equal(resetV.verified, true);
+  const reuseCurrent = await call('/email-auth/reset-password', {
+    method: 'POST',
+    body: { email: 'shop@example.com', verificationToken: resetV.verificationToken, newPassword: 'Password123!' },
+  });
+  assert.equal(reuseCurrent.status, 400);
+  const resetFresh = await call('/email-auth/reset-password', {
+    method: 'POST',
+    body: { email: 'shop@example.com', verificationToken: resetV.verificationToken, newPassword: 'Password456!' },
+  });
+  assert.equal(resetFresh.status, 200);
+
+  // Reusing either the original password or current password must also fail
+  testNowMs += 65_000;
+  assert.equal((await call('/email-auth/request-otp', { method: 'POST', body: { email: 'shop@example.com', purpose: 'password_reset' } })).status, 200);
+  const resetV2 = await (await call('/email-auth/verify-otp', { method: 'POST', body: { email: 'shop@example.com', otp: sentEmails.at(-1).otp } })).json();
+  const reuseFirst = await call('/email-auth/reset-password', {
+    method: 'POST',
+    body: { email: 'shop@example.com', verificationToken: resetV2.verificationToken, newPassword: 'Password123!' },
+  });
+  assert.equal(reuseFirst.status, 400);
+  const reuseSecond = await call('/email-auth/reset-password', {
+    method: 'POST',
+    body: { email: 'shop@example.com', verificationToken: resetV2.verificationToken, newPassword: 'Password456!' },
+  });
+  assert.equal(reuseSecond.status, 400);
 });
 
 test('Migrated AES-256-GCM JBENC1 blobs and scrypt password hashes from legacy SQLite work identically', async () => {
